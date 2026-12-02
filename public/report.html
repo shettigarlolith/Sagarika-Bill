@@ -404,8 +404,7 @@
                 <th>GST %</th>
                 <th>SGST</th>
                 <th>CGST</th>
-                <th>Discount %</th>
-                <th>Discount Amt</th>
+                <th>Discount (₹)</th>
                 <th>Amount Payable</th>
               </tr>
             </thead>
@@ -651,12 +650,19 @@
           .join('');
       }
 
+      // Discount is stored in rupees (discountAmount). Old bills stored a % in `discount`.
+      function rowDiscountAmount(row, total) {
+        if (row.discountAmount !== undefined && row.discountAmount !== null && String(row.discountAmount).trim() !== '') {
+          return Number(row.discountAmount) || 0;
+        }
+        return (total * (Number(row.discount || 0) || 0)) / 100;
+      }
+
       function billAmounts(row) {
         const total = Number(row.total || 0) || 0;
         const gstPercent = Number(row.gst || 0) || 0;
-        const discountPercent = Number(row.discount || 0) || 0;
         const gstAmount = (total * gstPercent) / 100;
-        const discountAmount = (total * discountPercent) / 100;
+        const discountAmount = rowDiscountAmount(row, total);
         const payable = Number(row.amountPayable || total + gstAmount - discountAmount) || 0;
         return { total, gstAmount, discountAmount, payable };
       }
@@ -790,11 +796,10 @@
           .map((row) => {
             const total = Number(row.total || 0);
             const gstPercent = Number(row.gst || 0);
-            const discountPercent = Number(row.discount || 0);
             const gstAmount = (total * gstPercent) / 100;
             const sgst = gstAmount / 2;
             const cgst = gstAmount / 2;
-            const discountAmount = (total * discountPercent) / 100;
+            const discountAmount = rowDiscountAmount(row, total);
             const payable = Number(row.amountPayable || total + gstAmount - discountAmount);
 
             totalTaxable += total;
@@ -817,7 +822,6 @@
                 <td>${formatMoney(gstPercent)}</td>
                 <td>${formatMoney(sgst)}</td>
                 <td>${formatMoney(cgst)}</td>
-                <td>${formatMoney(discountPercent)}</td>
                 <td>${formatMoney(discountAmount)}</td>
                 <td>${formatMoney(payable)}</td>
               </tr>
@@ -832,7 +836,6 @@
             <td></td>
             <td><strong>${formatMoney(totalSgst)}</strong></td>
             <td><strong>${formatMoney(totalCgst)}</strong></td>
-            <td></td>
             <td><strong>${formatMoney(totalDiscountAmt)}</strong></td>
             <td><strong>${formatMoney(totalPayable)}</strong></td>
           </tr>

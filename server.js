@@ -512,7 +512,7 @@ function appendMissingItemsToItemList(itemList, items) {
 }
 
 function buildNormalizedBillPayload(body, itemList) {
-  const { billId, billDate, eventDay, billMode, customerName, customerDetail, phoneNumber, gstNo, eWay, address, note, items, gst, discount } = body || {};
+  const { billId, billDate, eventDay, billMode, customerName, customerDetail, phoneNumber, gstNo, eWay, address, note, items, gst, discount, discountAmount: requestedDiscountAmount } = body || {};
 
   const rawItems = Array.isArray(items) ? items : [];
   const meaningfulRows = rawItems.filter((item) => {
@@ -598,15 +598,30 @@ function buildNormalizedBillPayload(body, itemList) {
   const total = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
   const selectedItems = normalizedItems.map((item) => `${item.item} x${item.quantity}`).join(', ');
   const gstPercent = Number(gst || 0);
-  const discountPercent = Number(discount || 0);
   if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 100) {
     return { error: 'GST must be between 0 and 100.' };
   }
-  if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
-    return { error: 'Discount must be between 0 and 100.' };
-  }
   const gstAmount = (total * gstPercent) / 100;
-  const discountAmount = (total * discountPercent) / 100;
+
+  // Discount is a rupee amount. A page that still sends only the old
+  // percentage `discount` (an older cached copy of the app) is converted.
+  let discountAmount;
+  if (requestedDiscountAmount !== undefined && requestedDiscountAmount !== null && String(requestedDiscountAmount).trim() !== '') {
+    discountAmount = Number(requestedDiscountAmount);
+  } else {
+    const legacyPercent = Number(discount || 0);
+    if (!Number.isFinite(legacyPercent) || legacyPercent < 0 || legacyPercent > 100) {
+      return { error: 'Discount must be between 0 and 100.' };
+    }
+    discountAmount = (total * legacyPercent) / 100;
+  }
+  if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+    return { error: 'Discount amount cannot be negative.' };
+  }
+  discountAmount = roundMoney(discountAmount);
+  if (discountAmount > roundMoney(total + gstAmount)) {
+    return { error: 'Discount amount cannot be more than the bill total.' };
+  }
   const amountPayable = total + gstAmount - discountAmount;
 
   return {
@@ -625,7 +640,8 @@ function buildNormalizedBillPayload(body, itemList) {
       selectedItems,
       total,
       gst: gstPercent,
-      discount: discountPercent,
+      discount: 0,
+      discountAmount,
       amountPayable,
       normalizedItems: normalizedRows
     }
@@ -1083,6 +1099,32 @@ function normalizeNumericFields(rows, numericFields) {
   });
 }
 
+function roundMoney(value) {
+  return Math.round(Number(value || 0) * 100) / 100;
+}
+
+// Bills saved before 2 Dec 2026 hold the discount as a percentage in `discount`
+// and have no `discountAmount`. Work out the rupee amount for those, so old
+// bills (and restored backups) keep their totals. Once a bill row carries
+// `discountAmount`, that value is the discount.
+function resolveBillDiscountAmount(row) {
+  const raw = row?.discountAmount;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const amount = Number(raw);
+    return Number.isFinite(amount) ? amount : 0;
+  }
+  const total = Number(row?.total || 0) || 0;
+  const percent = Number(row?.discount || 0) || 0;
+  return roundMoney((total * percent) / 100);
+}
+
+function normalizeBillRows(rows) {
+  return normalizeNumericFields(rows, ['total', 'gst', 'discount', 'amountPayable']).map((row) => ({
+    ...row,
+    discountAmount: resolveBillDiscountAmount(row)
+  }));
+}
+
 function parseBillItemsJson(value) {
   const raw = String(value || '').trim();
   if (!raw) {
@@ -1380,7 +1422,7 @@ async function getAllData(options = {}, session = null) {
     const billItemsRaw = includeBillItems ? await readGoogleRows(billItemsSheet, googleOptions) : [];
     const bookEventsRaw = includeBookEvents ? await readGoogleRows('BookEvent', googleOptions) : [];
 
-    const bills = includeBills ? normalizeNumericFields(billsRaw, ['total', 'gst', 'discount', 'amountPayable']) : [];
+    const bills = includeBills ? normalizeBillRows(billsRaw) : [];
     const billItems = includeBillItems
       ? normalizeNumericFields(billItemsRaw, ['slNo', 'quantity', 'unitPrice', 'amount'])
       : [];
@@ -1392,7 +1434,7 @@ async function getAllData(options = {}, session = null) {
 
   const workbook = ensureWorkbook();
   const bills = includeBills
-    ? normalizeNumericFields(readSheet(workbook, billsSheet), ['total', 'gst', 'discount', 'amountPayable'])
+    ? normalizeBillRows(readSheet(workbook, billsSheet))
     : [];
   const billItems = includeBillItems
     ? normalizeNumericFields(readSheet(workbook, billItemsSheet), ['slNo', 'quantity', 'unitPrice', 'amount'])
@@ -1918,6 +1960,7 @@ app.post('/api/bills', requireAuth, serializeWrites, async (req, res) => {
       total: payload.total,
       gst: payload.gst,
       discount: payload.discount,
+      discountAmount: payload.discountAmount,
       amountPayable: payload.amountPayable,
       createdAt: new Date().toISOString()
     });
@@ -2008,6 +2051,7 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
       total: payload.total,
       gst: payload.gst,
       discount: payload.discount,
+      discountAmount: payload.discountAmount,
       amountPayable: payload.amountPayable,
       createdAt: String(existing.createdAt || new Date().toISOString()),
       updatedAt: new Date().toISOString()

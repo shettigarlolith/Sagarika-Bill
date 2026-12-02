@@ -117,6 +117,12 @@ let hideItemSuggestionTimer = null;
 let pendingNavigationUrl = '';
 let navigationSavingOverlay = null;
 const DRAFT_STORAGE_KEY = 'sagarika_bill_draft_v1';
+
+// Discount is a rupee amount taken off the bill (after GST is added).
+function getDiscountAmount() {
+  const amount = Number(discountInput.value || 0);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
 const THEME_STORAGE_KEY = 'sagarika_theme_v1';
 const mobileSelectState = new WeakMap();
 
@@ -413,7 +419,7 @@ function getCurrentBillSnapshot() {
     address: String(addressInput.value || '').trim(),
     note: String(billNoteInput.value || '').trim(),
     gst: Number(gstInput.value || 0),
-    discount: Number(discountInput.value || 0),
+    discountAmount: getDiscountAmount(),
     items: rows
   });
 }
@@ -1450,10 +1456,9 @@ function recalculate() {
   });
 
   const gstPercent = Number(gstInput.value || 0);
-  const discountPercent = Number(discountInput.value || 0);
+  const discountAmount = getDiscountAmount();
 
   const gstAmount = (total * gstPercent) / 100;
-  const discountAmount = (total * discountPercent) / 100;
   const amountPayable = total + gstAmount - discountAmount;
 
   totalInput.value = total.toFixed(2);
@@ -1508,7 +1513,7 @@ function saveDraftToStorage() {
       address: addressInput.value || '',
       billNote: billNoteInput.value || '',
       gst: gstInput.value || '0',
-      discount: discountInput.value || '0',
+      discountAmount: discountInput.value || '0',
       items: getItems(),
       currentBillId: currentBillId || ''
     };
@@ -1643,7 +1648,11 @@ function populateBillForm(bill) {
   addressInput.value = String(bill.address || '');
   billNoteInput.value = String(bill.note || '');
   gstInput.value = Number(bill.gst || 0);
-  discountInput.value = Number(bill.discount || 0);
+  // Older bills stored a percentage; the server sends the rupee amount for every bill.
+  const loadedDiscountAmount = bill.discountAmount !== undefined && bill.discountAmount !== ''
+    ? Number(bill.discountAmount || 0)
+    : (Number(bill.total || 0) * Number(bill.discount || 0)) / 100;
+  discountInput.value = Math.round(loadedDiscountAmount * 100) / 100;
 
   itemsBody.innerHTML = '';
   const rows = Array.isArray(bill.items) ? [...bill.items] : [];
@@ -1859,8 +1868,7 @@ function renderPrintTemplate() {
   const activeBillTo = getActiveBillTo();
   const total = rows.reduce((sum, row) => sum + (row.rowType === 'subject' ? 0 : Number(row.amount || 0)), 0);
   const gstPercent = Number(gstInput.value || 0);
-  const discountPercent = Number(discountInput.value || 0);
-  const discountAmount = (total * discountPercent) / 100;
+  const discountAmount = getDiscountAmount();
   const sgstRate = gstPercent / 2;
   const cgstRate = gstPercent / 2;
   const sgstAmt = (total * sgstRate) / 100;
@@ -2070,13 +2078,19 @@ function validateBillAndGetPayload() {
   }
 
   const gstPercent = Number(gstInput.value || 0);
-  const discountPercent = Number(discountInput.value || 0);
+  const discountAmount = Number(discountInput.value || 0);
   if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 100) {
     setStatusMessage('GST must be between 0 and 100.');
     return null;
   }
-  if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
-    setStatusMessage('Discount must be between 0 and 100.');
+  if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+    setStatusMessage('Discount amount cannot be negative.');
+    return null;
+  }
+  const itemsTotal = rows.reduce((sum, item) => sum + (item.rowType === 'subject' ? 0 : Number(item.amount || 0)), 0);
+  const billTotalWithGst = itemsTotal + (itemsTotal * gstPercent) / 100;
+  if (Math.round(discountAmount * 100) > Math.round(billTotalWithGst * 100)) {
+    setStatusMessage('Discount amount cannot be more than the bill total.');
     return null;
   }
 
@@ -2119,7 +2133,7 @@ function validateBillAndGetPayload() {
       };
     }),
     gst: gstPercent,
-    discount: discountPercent
+    discountAmount: Math.round(discountAmount * 100) / 100
   };
 }
 
