@@ -7,11 +7,12 @@
     "start": "node server.js",
     "local": "node local-dev/start-local.js",
     "desktop": "electron .",
-    "dist:win": "electron-builder --win nsis"
+    "dist:win": "electron-builder --win nsis",
+    "test": "node local-dev/test-api.js"
   },
   "dependencies": {
     "express": "^4.19.2",
-    "googleapis": "^140.0.1",
+    "googleapis": "^171.4.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {

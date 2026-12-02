@@ -12,6 +12,8 @@ const BACKEND_BASE_URL = String(window.SAGARIKA_BACKEND_URL || '').trim().replac
 const THEME_STORAGE_KEY = 'sagarika_theme_v1';
 let isSavingItems = false;
 let isItemListDirty = false;
+// The list as loaded, so a save sends only this person's changes (see server mergeItemListChanges).
+let loadedItems = [];
 let itemsNavigationOverlay = null;
 
 function apiUrl(resource) {
@@ -311,6 +313,7 @@ async function loadItems() {
       throw new Error(details ? `Failed to load item list: ${details}` : 'Failed to load item list.');
     }
 
+    loadedItems = data.map((entry) => ({ item: String(entry.item || '').trim(), price: Number(entry.price || 0) }));
     itemsEditorBody.innerHTML = '';
     if (data.length === 0) {
       itemsEditorBody.appendChild(createRow());
@@ -362,7 +365,7 @@ async function saveItems() {
     const res = await authFetch(apiUrl('items'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items })
+      body: JSON.stringify({ items, baseItems: loadedItems })
     });
 
     const data = await parseJsonResponse(res);

@@ -1896,7 +1896,7 @@ function renderPrintTemplate() {
     ptHeaderAddress.textContent =
       activeBillTo === 'PAKSHIKERE'
         ? 'Door No-3-78(3) Sagarika Commercial Complex, Main Road, Pakshikere, Mangalore, DK-574146'
-        : 'Subhash Nagara, Soraba Road, Chandramavina Koppalu, Raiway Cross, Sagara -577401, Shimoga Dist.';
+        : 'Subhash Nagara, Soraba Road, Chandramavina Koppalu, Railway Cross, Sagara -577401, Shimoga Dist.';
   }
   if (ptHeaderBrand) {
     ptHeaderBrand.textContent =

@@ -936,7 +936,7 @@
         <div class="event-invoice-title">BOOKING INVOICE</div>
         <div id="ptHeaderBrand" class="event-invoice-brand">SAGARIKA ENTERPRISES</div>
         <div id="ptHeaderAddress" class="event-invoice-address">
-          Subhash Nagara, Soraba Road, Chandramavina Koppalu, Raiway Cross, Sagara -577401, Shimoga Dist.
+          Subhash Nagara, Soraba Road, Chandramavina Koppalu, Railway Cross, Sagara -577401, Shimoga Dist.
         </div>
 
         <div class="event-invoice-meta-line">
@@ -2138,7 +2138,7 @@
           ptHeaderAddress.textContent =
             activeBillTo === 'PAKSHIKERE'
               ? 'Door No-3-78(3) Sagarika Commercial Complex, Main Road, Pakshikere, Mangalore, DK-574146'
-              : 'Subhash Nagara, Soraba Road, Chandramavina Koppalu, Raiway Cross, Sagara -577401, Shimoga Dist.';
+              : 'Subhash Nagara, Soraba Road, Chandramavina Koppalu, Railway Cross, Sagara -577401, Shimoga Dist.';
         }
         if (ptHeaderBrand) {
           ptHeaderBrand.textContent =
@@ -2152,9 +2152,9 @@
           const row = rows[i];
           const tr = document.createElement('tr');
           tr.innerHTML = `
-            <td>${row ? row.slNo : ''}</td>
-            <td>${row ? row.item : ''}</td>
-            <td>${row ? row.quantity : ''}</td>
+            <td>${row ? escapeHtml(row.slNo) : ''}</td>
+            <td>${row ? escapeHtml(row.item) : ''}</td>
+            <td>${row ? escapeHtml(row.quantity) : ''}</td>
           `;
           ptRows.appendChild(tr);
         }

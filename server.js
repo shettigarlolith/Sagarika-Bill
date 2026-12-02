@@ -159,8 +159,38 @@ app.use((req, res, next) => {
 
 // Server errors: full detail goes to the server log, never to the browser.
 function sendServerError(res, message, error) {
+  if (error && error.code === 'SHEET_CHANGED') {
+    console.warn(`${message} ${error.message}`);
+    return res.status(409).json({
+      error: 'Someone else saved at the same moment, so nothing was saved. Please press Save again.'
+    });
+  }
   console.error(`${message}`, error);
   return res.status(500).json({ error: message });
+}
+
+// Sign-up is open to anyone, so cap it: 5 new accounts per address per hour.
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX = 5;
+const registerAttempts = new Map();
+function registerRateLimit(req, res, next) {
+  const now = Date.now();
+  for (const [k, entry] of registerAttempts) {
+    if (now - entry.first > REGISTER_WINDOW_MS) registerAttempts.delete(k);
+  }
+  const key = String(req.ip || '');
+  const entry = registerAttempts.get(key);
+  if (entry && entry.count >= REGISTER_MAX) {
+    return res.status(429).json({ error: 'Too many sign-ups from this device. Please try again later.' });
+  }
+  res.once('finish', () => {
+    if (res.statusCode === 201) {
+      const current = registerAttempts.get(key) || { count: 0, first: now };
+      current.count += 1;
+      registerAttempts.set(key, current);
+    }
+  });
+  return next();
 }
 
 // Saves read a whole sheet, change it and write it back, so two saves at the same
@@ -382,9 +412,11 @@ function getNextBillSequence(bills) {
 
   bills.forEach((bill) => {
     const id = String(bill.billId || '').trim();
-    const match = id.match(/^(?:SAG)?(\d{4})(?:\d{4})?S?$/i);
+    const match = id.match(/^(?:SAG)?(\d{4,})S?$/i);
     if (match) {
-      const seq = Number(match[1]);
+      // Old numbers were 8 digits: 4-digit sequence + year (e.g. SAG00122026).
+      const digits = match[1];
+      const seq = Number(digits.length === 8 ? digits.slice(0, 4) : digits);
       if (!Number.isNaN(seq) && seq > maxSeq) {
         maxSeq = seq;
       }
@@ -1312,31 +1344,61 @@ async function ensureGoogleSheetsWorkbook() {
   const pakshikereUsersRaw = await readGoogleRows('Users', { spreadsheetId: PAKSHIKERE_GOOGLE_SHEET_ID });
   const users = dedupeUsersByUsername(normalizeUserRecords([...usersRaw, ...pakshikereUsersRaw]));
   const ensuredUsers = ensureDefaultAdminUser(users);
-  await syncGoogleUserSheets(ensuredUsers.users);
+  // Only rewrite the Users sheets when something needs fixing, not on every start.
+  if (ensuredUsers.changed || usersNeedResync(ensuredUsers.users, usersRaw, pakshikereUsersRaw)) {
+    await syncGoogleUserSheets(ensuredUsers.users);
+  }
 }
 
-async function readGoogleRows(sheetName, options = {}) {
-  const spreadsheetId = String(options.spreadsheetId || MASTER_GOOGLE_SHEET_ID).trim();
-  const cacheKey = `${spreadsheetId}::${String(sheetName || '').trim()}`;
-  const now = Date.now();
-  const cached = googleSheetReadCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.rows.map((row) => ({ ...row }));
-  }
-
+// Reads the whole sheet (no row limit) and a fingerprint of its contents. A save
+// checks the fingerprint again just before writing: if another server instance
+// changed the sheet in between, the save stops instead of overwriting that change.
+async function fetchSheetValues(spreadsheetId, sheetName) {
   const sheets = await getSheetsClient();
   const result = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${sheetName}!A1:ZZ20000`
+    range: sheetRange(sheetName, 'A1:ZZ')
   });
-  const rows = valueMatrixToRows(result.data.values || []);
-  if (GOOGLE_READ_CACHE_TTL_MS > 0) {
-    googleSheetReadCache.set(cacheKey, {
-      expiresAt: now + GOOGLE_READ_CACHE_TTL_MS,
-      rows
-    });
+  const values = result.data.values || [];
+  const version = crypto.createHash('sha1').update(JSON.stringify(values)).digest('hex');
+  return { values, version };
+}
+
+async function readGoogleRowsVersioned(sheetName, options = {}) {
+  const spreadsheetId = String(options.spreadsheetId || MASTER_GOOGLE_SHEET_ID).trim();
+  const cacheKey = `${spreadsheetId}::${String(sheetName || '').trim()}`;
+  const ttlMs = options.ttlMs ?? GOOGLE_READ_CACHE_TTL_MS;
+  const now = Date.now();
+  const cached = googleSheetReadCache.get(cacheKey);
+  if (!options.fresh && cached && now - cached.readAt < ttlMs) {
+    return { rows: cached.rows.map((row) => ({ ...row })), version: cached.version };
   }
-  return rows.map((row) => ({ ...row }));
+
+  const { values, version } = await fetchSheetValues(spreadsheetId, sheetName);
+  const rows = valueMatrixToRows(values);
+  googleSheetReadCache.set(cacheKey, { readAt: now, rows, version });
+  return { rows: rows.map((row) => ({ ...row })), version };
+}
+
+async function readGoogleRows(sheetName, options = {}) {
+  return (await readGoogleRowsVersioned(sheetName, options)).rows;
+}
+
+function sheetChangedError(sheetName) {
+  const error = new Error(`Sheet "${sheetName}" changed since it was read.`);
+  error.code = 'SHEET_CHANGED';
+  return error;
+}
+
+async function assertSheetUnchanged(sheetName, spreadsheetId, expectedVersion) {
+  if (!expectedVersion) {
+    return;
+  }
+  const { version } = await fetchSheetValues(spreadsheetId, sheetName);
+  if (version !== expectedVersion) {
+    googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
+    throw sheetChangedError(sheetName);
+  }
 }
 
 function sheetRange(sheetName, cells) {
@@ -1356,6 +1418,7 @@ function columnLetter(index) {
 
 async function writeGoogleRows(sheetName, rows, options = {}) {
   const spreadsheetId = String(options.spreadsheetId || MASTER_GOOGLE_SHEET_ID).trim();
+  await assertSheetUnchanged(sheetName, spreadsheetId, options.expectedVersion);
   const sheets = await getSheetsClient();
   const values = rowsToValueMatrix(rows);
   const width = Math.max(1, ...values.map((row) => row.length));
@@ -1381,6 +1444,174 @@ async function writeGoogleRows(sheetName, rows, options = {}) {
   googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
 }
 
+// Adds rows at the end of a sheet. Google applies appends one after another, so two
+// saves at the same moment both land (a whole-sheet rewrite could drop one of them).
+// Returns null when the sheet's header row lacks a needed column; the caller then
+// rewrites the sheet instead, which also adds the column.
+// Adds any missing column names to the right end of the header row, in place.
+// Returns the full header, or null for a sheet with no header at all.
+async function ensureGoogleHeader(sheetName, spreadsheetId, header, keys) {
+  if (header.length === 0) {
+    return null;
+  }
+  const missing = keys.filter((key) => !header.includes(key));
+  if (missing.length === 0) {
+    return header;
+  }
+  const sheets = await getSheetsClient();
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: sheetRange(sheetName, `${columnLetter(header.length + 1)}1`),
+    valueInputOption: 'RAW',
+    requestBody: { values: [missing] }
+  });
+  googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
+  return [...header, ...missing];
+}
+
+async function appendGoogleRows(sheetName, rows, options = {}) {
+  const spreadsheetId = String(options.spreadsheetId || MASTER_GOOGLE_SHEET_ID).trim();
+  const sheets = await getSheetsClient();
+  const headerResult = await sheets.spreadsheets.values.get({ spreadsheetId, range: sheetRange(sheetName, '1:1') });
+  const keys = [...new Set(rows.flatMap((row) => Object.keys(row || {})))];
+  const header = await ensureGoogleHeader(
+    sheetName,
+    spreadsheetId,
+    ((headerResult.data.values || [])[0] || []).map((h) => String(h || '').trim()),
+    keys
+  );
+  if (!header) {
+    return null;
+  }
+  const result = await sheets.spreadsheets.values.append({
+    spreadsheetId,
+    range: sheetRange(sheetName, 'A1'),
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    requestBody: { values: rows.map((row) => header.map((h) => (row[h] ?? '').toString())) }
+  });
+  googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
+  const match = String(result.data?.updates?.updatedRange || '').match(/![A-Z]+(\d+)/);
+  return { header, firstRow: match ? Number(match[1]) : 0 };
+}
+
+async function updateGoogleCell(sheetName, spreadsheetId, header, column, rowNumber, value) {
+  const index = header.indexOf(column);
+  if (index < 0 || !rowNumber) {
+    return;
+  }
+  const sheets = await getSheetsClient();
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: sheetRange(sheetName, `${columnLetter(index + 1)}${rowNumber}`),
+    valueInputOption: 'RAW',
+    requestBody: { values: [[String(value)]] }
+  });
+  googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
+}
+
+// Saves a new bill (with an automatic number) by appending its rows. If another save
+// at the same moment took the same number, the later bill moves to the next free one.
+// Returns the final bill number, or null when the sheet needs a full rewrite instead.
+async function appendNewBillGoogle(billRow, billItemsRow, session, billMode) {
+  const spreadsheetId = getBusinessSheetIdForSession(session);
+  const { billsSheet, billItemsSheet } = getBillSheetNames(billMode);
+  const billAppend = await appendGoogleRows(billsSheet, [billRow], { spreadsheetId });
+  if (!billAppend) {
+    return null;
+  }
+  let itemsAppend = await appendGoogleRows(billItemsSheet, [billItemsRow], { spreadsheetId });
+  if (!itemsAppend) {
+    const current = await readGoogleRowsVersioned(billItemsSheet, { spreadsheetId, fresh: true });
+    await writeGoogleRows(billItemsSheet, compactBillItemsRows([...current.rows, billItemsRow]), {
+      spreadsheetId,
+      expectedVersion: current.version
+    });
+    itemsAppend = null;
+  }
+
+  let billId = billRow.billId;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const { values } = await fetchSheetValues(spreadsheetId, billsSheet);
+    const idIndex = (values[0] || []).indexOf('billId');
+    const sameNumberRows = [];
+    values.forEach((row, index) => {
+      if (index > 0 && billIdsMatch(row[idIndex], billId)) sameNumberRows.push(index + 1);
+    });
+    if (sameNumberRows.length <= 1 || sameNumberRows[0] === billAppend.firstRow) {
+      return billId;
+    }
+    const otherBills = values.slice(1).map((row) => ({ billId: row[idIndex] }));
+    billId = buildBillId(otherBills, billMode);
+    await updateGoogleCell(billsSheet, spreadsheetId, billAppend.header, 'billId', billAppend.firstRow, billId);
+    if (itemsAppend) {
+      await updateGoogleCell(billItemsSheet, spreadsheetId, itemsAppend.header, 'billId', itemsAppend.firstRow, billId);
+    }
+  }
+  return billId;
+}
+
+// Writes one existing row in place (rows never move, since new rows are only appended).
+// Returns false when the row cannot be found exactly once or a column is missing.
+async function updateGoogleRowInPlace(sheetName, spreadsheetId, matchRow, row) {
+  const { values } = await fetchSheetValues(spreadsheetId, sheetName);
+  const header = await ensureGoogleHeader(
+    sheetName,
+    spreadsheetId,
+    (values[0] || []).map((h) => String(h || '').trim()),
+    Object.keys(row)
+  );
+  const idIndex = header ? header.indexOf('billId') : -1;
+  if (idIndex < 0) {
+    return false;
+  }
+  const matches = [];
+  values.forEach((cells, index) => {
+    if (index > 0 && matchRow(cells[idIndex])) matches.push(index + 1);
+  });
+  if (matches.length !== 1) {
+    return false;
+  }
+  const sheets = await getSheetsClient();
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: sheetRange(sheetName, `A${matches[0]}:${columnLetter(header.length)}${matches[0]}`),
+    valueInputOption: 'RAW',
+    requestBody: { values: [header.map((h) => (row[h] ?? (values[matches[0] - 1][header.indexOf(h)] ?? '')).toString())] }
+  });
+  googleSheetReadCache.delete(`${spreadsheetId}::${String(sheetName || '').trim()}`);
+  return true;
+}
+
+async function updateBillGoogle(billRow, billItemsRow, session, billMode) {
+  const spreadsheetId = getBusinessSheetIdForSession(session);
+  const { billsSheet, billItemsSheet } = getBillSheetNames(billMode);
+  const same = (value) => billIdsMatch(value, billRow.billId);
+  // Check the items row can be written in place before touching the bill row.
+  const { values: itemValues } = await fetchSheetValues(spreadsheetId, billItemsSheet);
+  const itemIdIndex = (itemValues[0] || []).indexOf('billId');
+  const itemMatches = itemValues.filter((cells, index) => index > 0 && same(cells[itemIdIndex])).length;
+  if (itemIdIndex < 0 || itemMatches > 1) {
+    return false;
+  }
+  if (!(await updateGoogleRowInPlace(billsSheet, spreadsheetId, same, billRow))) {
+    return false;
+  }
+  if (itemMatches === 0) {
+    if (await appendGoogleRows(billItemsSheet, [billItemsRow], { spreadsheetId })) return true;
+  } else if (await updateGoogleRowInPlace(billItemsSheet, spreadsheetId, same, billItemsRow)) {
+    return true;
+  }
+  // Rare (items sheet changed shape meanwhile): rewrite the items sheet, checked.
+  const current = await readGoogleRowsVersioned(billItemsSheet, { spreadsheetId, fresh: true });
+  const others = current.rows.filter((row) => !same(row.billId));
+  await writeGoogleRows(billItemsSheet, compactBillItemsRows([...others, billItemsRow]), {
+    spreadsheetId,
+    expectedVersion: current.version
+  });
+  return true;
+}
+
 async function getStorageMode() {
   if (storageMode) {
     return storageMode;
@@ -1393,6 +1624,13 @@ async function getStorageMode() {
       console.log('Storage mode: Google Sheets');
       return storageMode;
     } catch (error) {
+      // On Vercel the Excel file lives in a temporary folder that is thrown away, so
+      // falling back there would report bills as saved and then lose them. Fail this
+      // request instead; the next request tries Google Sheets again.
+      if (process.env.VERCEL) {
+        console.error(`Google Sheets unavailable: ${error.message}`);
+        throw error;
+      }
       console.warn(`Google Sheets unavailable, falling back to Excel: ${error.message}`);
     }
   }
@@ -1417,10 +1655,21 @@ async function getAllData(options = {}, session = null) {
   if (mode === 'google') {
     const spreadsheetId = getBusinessSheetIdForSession(session);
     const googleOptions = { spreadsheetId };
-    const billsRaw = includeBills ? await readGoogleRows(billsSheet, googleOptions) : [];
-    const itemListRaw = includeItemList ? await readGoogleRows('Item List', googleOptions) : [];
-    const billItemsRaw = includeBillItems ? await readGoogleRows(billItemsSheet, googleOptions) : [];
-    const bookEventsRaw = includeBookEvents ? await readGoogleRows('BookEvent', googleOptions) : [];
+    const empty = { rows: [], version: '' };
+    const billsRead = includeBills ? await readGoogleRowsVersioned(billsSheet, googleOptions) : empty;
+    const itemListRead = includeItemList ? await readGoogleRowsVersioned('Item List', googleOptions) : empty;
+    const billItemsRead = includeBillItems ? await readGoogleRowsVersioned(billItemsSheet, googleOptions) : empty;
+    const bookEventsRead = includeBookEvents ? await readGoogleRowsVersioned('BookEvent', googleOptions) : empty;
+    const billsRaw = billsRead.rows;
+    const itemListRaw = itemListRead.rows;
+    const billItemsRaw = billItemsRead.rows;
+    const bookEventsRaw = bookEventsRead.rows;
+    const versions = {
+      bills: billsRead.version,
+      billItems: billItemsRead.version,
+      itemList: itemListRead.version,
+      bookEvents: bookEventsRead.version
+    };
 
     const bills = includeBills ? normalizeBillRows(billsRaw) : [];
     const billItems = includeBillItems
@@ -1429,7 +1678,7 @@ async function getAllData(options = {}, session = null) {
     const itemList = includeItemList ? normalizeNumericFields(itemListRaw, ['price']) : [];
     const bookEvents = includeBookEvents ? normalizeNumericFields(bookEventsRaw, ['quantity']) : [];
 
-    return { mode, bills, billItems, itemList, bookEvents };
+    return { mode, bills, billItems, itemList, bookEvents, versions };
   }
 
   const workbook = ensureWorkbook();
@@ -1441,13 +1690,13 @@ async function getAllData(options = {}, session = null) {
     : [];
   const itemList = includeItemList ? normalizeNumericFields(readSheet(workbook, 'Item List'), ['price']) : [];
   const bookEvents = includeBookEvents ? normalizeNumericFields(readSheet(workbook, 'BookEvent'), ['quantity']) : [];
-  return { mode, bills, billItems, itemList, bookEvents };
+  return { mode, bills, billItems, itemList, bookEvents, versions: {} };
 }
 
-async function saveItemList(itemList, session = null) {
+async function saveItemList(itemList, session = null, expectedVersion = '') {
   const mode = await getStorageMode();
   if (mode === 'google') {
-    await writeGoogleRows('Item List', itemList, { spreadsheetId: getBusinessSheetIdForSession(session) });
+    await writeGoogleRows('Item List', itemList, { spreadsheetId: getBusinessSheetIdForSession(session), expectedVersion });
     return;
   }
 
@@ -1456,13 +1705,16 @@ async function saveItemList(itemList, session = null) {
   XLSX.writeFile(workbook, excelPath);
 }
 
-async function saveBillsAndItems(bills, billItems, session = null, billMode = 'with-gst') {
+async function saveBillsAndItems(bills, billItems, session = null, billMode = 'with-gst', versions = {}) {
   const compactedBillItems = compactBillItemsRows(billItems);
   const { billsSheet, billItemsSheet } = getBillSheetNames(billMode);
 
   const mode = await getStorageMode();
   if (mode === 'google') {
     const spreadsheetId = getBusinessSheetIdForSession(session);
+    // Check both sheets before writing either, so a bill is never saved without its items.
+    await assertSheetUnchanged(billsSheet, spreadsheetId, versions.bills);
+    await assertSheetUnchanged(billItemsSheet, spreadsheetId, versions.billItems);
     await writeGoogleRows(billsSheet, bills, { spreadsheetId });
     await writeGoogleRows(billItemsSheet, compactedBillItems, { spreadsheetId });
     return;
@@ -1474,10 +1726,10 @@ async function saveBillsAndItems(bills, billItems, session = null, billMode = 'w
   XLSX.writeFile(workbook, excelPath);
 }
 
-async function saveBookEvents(bookEvents, session = null) {
+async function saveBookEvents(bookEvents, session = null, expectedVersion = '') {
   const mode = await getStorageMode();
   if (mode === 'google') {
-    await writeGoogleRows('BookEvent', bookEvents, { spreadsheetId: getBusinessSheetIdForSession(session) });
+    await writeGoogleRows('BookEvent', bookEvents, { spreadsheetId: getBusinessSheetIdForSession(session), expectedVersion });
     return;
   }
 
@@ -1493,11 +1745,16 @@ function usersNeedResync(users, masterRaw, pakshikereRaw) {
   return names(masterRaw) !== names(expectedSagara) || names(pakshikereRaw) !== names(expectedPakshikere);
 }
 
-async function getUsers() {
+// Every request checks the login against the Users sheets, so those reads are cached
+// for a short while. Anything that changes users reads them fresh ({ fresh: true }).
+const USERS_CACHE_TTL_MS = 20 * 1000;
+
+async function getUsers(options = {}) {
   const mode = await getStorageMode();
   if (mode === 'google') {
-    const masterUsersRaw = await readGoogleRows('Users', { spreadsheetId: MASTER_GOOGLE_SHEET_ID });
-    const pakshikereUsersRaw = await readGoogleRows('Users', { spreadsheetId: PAKSHIKERE_GOOGLE_SHEET_ID });
+    const readOptions = { ttlMs: USERS_CACHE_TTL_MS, fresh: Boolean(options.fresh) };
+    const masterUsersRaw = await readGoogleRows('Users', { ...readOptions, spreadsheetId: MASTER_GOOGLE_SHEET_ID });
+    const pakshikereUsersRaw = await readGoogleRows('Users', { ...readOptions, spreadsheetId: PAKSHIKERE_GOOGLE_SHEET_ID });
     const users = dedupeUsersByUsername(normalizeUserRecords([...masterUsersRaw, ...pakshikereUsersRaw]));
     const ensuredUsers = ensureDefaultAdminUser(users);
     // Only rewrite the Users sheets when something actually needs fixing; this used
@@ -1535,7 +1792,7 @@ function getNextBookEventSequence(bookEvents) {
 
   bookEvents.forEach((row) => {
     const id = String(row.bookingId || '');
-    const match = id.match(/^BE(\d{4})$/);
+    const match = id.match(/^BE(\d{4,})$/);
     if (match) {
       const seq = Number(match[1]);
       if (!Number.isNaN(seq) && seq > maxSeq) {
@@ -1593,7 +1850,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const user = users.find((row) => normalizeUsername(row.username) === username);
     if (!user) {
       return res.status(401).json({ error: 'Invalid username or password.' });
@@ -1623,7 +1880,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
   }
 });
 
-app.post('/api/auth/register', serializeWrites, async (req, res) => {
+app.post('/api/auth/register', registerRateLimit, serializeWrites, async (req, res) => {
   try {
     const username = normalizeUsername(req.body?.username);
     const password = String(req.body?.password || '');
@@ -1644,7 +1901,7 @@ app.post('/api/auth/register', serializeWrites, async (req, res) => {
       return res.status(400).json({ error: passwordError });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const existing = users.find((row) => normalizeUsername(row.username) === username);
     if (existing) {
       if (existing.status === 'pending') {
@@ -1684,7 +1941,7 @@ app.post('/api/auth/approve-user', requireAdmin, serializeWrites, async (req, re
       return res.status(400).json({ error: 'Username is required.' });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const user = users.find((row) => normalizeUsername(row.username) === username);
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
@@ -1740,7 +1997,7 @@ app.post('/api/auth/reset-password', requireAdmin, serializeWrites, async (req, 
       return res.status(400).json({ error: passwordError });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const user = users.find((row) => normalizeUsername(row.username) === username);
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
@@ -1772,7 +2029,7 @@ app.post('/api/auth/disable-user', requireAdmin, serializeWrites, async (req, re
       return res.status(400).json({ error: 'Username is required.' });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const user = users.find((row) => normalizeUsername(row.username) === username);
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
@@ -1806,7 +2063,7 @@ app.post('/api/auth/enable-user', requireAdmin, serializeWrites, async (req, res
       return res.status(400).json({ error: 'Username is required.' });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const user = users.find((row) => normalizeUsername(row.username) === username);
     if (!user) {
       return res.status(404).json({ error: 'User not found.' });
@@ -1846,7 +2103,7 @@ app.post('/api/auth/delete-user', requireAdmin, serializeWrites, async (req, res
       return res.status(400).json({ error: 'Username is required.' });
     }
 
-    const users = await getUsers();
+    const users = await getUsers({ fresh: true });
     const idx = users.findIndex((row) => normalizeUsername(row.username) === username);
     if (idx < 0) {
       return res.status(404).json({ error: 'User not found.' });
@@ -1889,6 +2146,37 @@ app.get('/api/items', requireAuth, async (req, res) => {
   }
 });
 
+function mergeItemListChanges(currentList, baseItems, editedItems) {
+  const keyOf = (name) => String(name || '').trim();
+  const basePrices = new Map();
+  (Array.isArray(baseItems) ? baseItems : []).forEach((entry) => {
+    const name = keyOf(entry?.item);
+    if (name) basePrices.set(name, Number(entry?.price || 0));
+  });
+  const edited = new Map();
+  editedItems.forEach((entry) => edited.set(keyOf(entry.item), entry));
+
+  const removed = new Set([...basePrices.keys()].filter((name) => !edited.has(name)));
+  const changed = editedItems.filter(
+    (entry) => !basePrices.has(keyOf(entry.item)) || basePrices.get(keyOf(entry.item)) !== entry.price
+  );
+
+  const result = (Array.isArray(currentList) ? currentList : [])
+    .map((entry) => ({ item: keyOf(entry.item), price: Number(entry.price || 0) }))
+    .filter((entry) => entry.item && !removed.has(entry.item));
+  const indexByName = new Map(result.map((entry, index) => [entry.item, index]));
+  changed.forEach((entry) => {
+    const name = keyOf(entry.item);
+    if (indexByName.has(name)) {
+      result[indexByName.get(name)] = { item: name, price: entry.price };
+    } else {
+      indexByName.set(name, result.length);
+      result.push({ item: name, price: entry.price });
+    }
+  });
+  return result;
+}
+
 app.post('/api/items', requireAuth, serializeWrites, async (req, res) => {
   try {
     const items = Array.isArray(req.body.items) ? req.body.items : [];
@@ -1909,8 +2197,24 @@ app.post('/api/items', requireAuth, serializeWrites, async (req, res) => {
       return res.status(400).json({ error: 'Invalid item price found.' });
     }
 
-    await saveItemList(normalized, req.session);
-    res.json({ message: 'Item List saved successfully.', count: normalized.length });
+    // The Items page sends the list it loaded (baseItems) with the edited list, so only
+    // the user's own changes are applied to the current sheet: items added meanwhile
+    // by a bill or by another person are kept. Older pages send no baseItems and
+    // replace the whole list, as before.
+    if (!Array.isArray(req.body.baseItems)) {
+      await saveItemList(normalized, req.session);
+      return res.json({ message: 'Item List saved successfully.', count: normalized.length });
+    }
+
+    const { itemList: currentList, versions } = await getAllData({
+      includeBills: false,
+      includeBillItems: false,
+      includeItemList: true,
+      includeBookEvents: false
+    }, req.session);
+    const merged = mergeItemListChanges(currentList, req.body.baseItems, normalized);
+    await saveItemList(merged, req.session, versions.itemList);
+    res.json({ message: 'Item List saved successfully.', count: merged.length });
   } catch (error) {
     sendServerError(res, 'Failed to save item list.', error);
   }
@@ -1919,7 +2223,7 @@ app.post('/api/items', requireAuth, serializeWrites, async (req, res) => {
 app.post('/api/bills', requireAuth, serializeWrites, async (req, res) => {
   try {
     const billMode = normalizeBillMode(req.body?.billMode);
-    const { bills, billItems, itemList } = await getAllData({
+    const { bills, billItems, itemList, versions } = await getAllData({
       includeBills: true,
       includeBillItems: true,
       includeItemList: true,
@@ -1934,17 +2238,17 @@ app.post('/api/bills', requireAuth, serializeWrites, async (req, res) => {
     const payload = normalizedPayload.data;
 
     if (addedItems.length > 0 || updatedItems.length > 0) {
-      await saveItemList(nextItemList, req.session);
+      await saveItemList(nextItemList, req.session, versions.itemList);
     }
 
     const requestedBillId = String(payload.billId || '').trim();
-    const billId = requestedBillId || buildBillId(bills, billMode);
+    let billId = requestedBillId || buildBillId(bills, billMode);
     const billExists = bills.some((bill) => billIdsMatch(bill.billId, billId));
     if (billExists) {
       return res.status(409).json({ error: `Bill number already exists: ${billId}` });
     }
 
-    bills.push({
+    const newBillRow = {
       billId,
       billDate: payload.billDate,
       eventDay: payload.eventDay,
@@ -1963,16 +2267,27 @@ app.post('/api/bills', requireAuth, serializeWrites, async (req, res) => {
       discountAmount: payload.discountAmount,
       amountPayable: payload.amountPayable,
       createdAt: new Date().toISOString()
-    });
-
-    billItems.push({
+    };
+    const newBillItemsRow = {
       billId,
       itemCount: payload.normalizedItems.length,
       itemsJson: JSON.stringify(payload.normalizedItems),
       updatedAt: new Date().toISOString()
-    });
+    };
 
-    await saveBillsAndItems(bills, billItems, req.session, billMode);
+    // A new bill with an automatic number is appended, so saves at the same moment
+    // cannot overwrite each other. Manual numbers and the Excel file use a full write.
+    let appendedBillId = null;
+    if (!requestedBillId && (await getStorageMode()) === 'google') {
+      appendedBillId = await appendNewBillGoogle(newBillRow, newBillItemsRow, req.session, billMode);
+    }
+    if (appendedBillId) {
+      billId = appendedBillId;
+    } else {
+      bills.push(newBillRow);
+      billItems.push(newBillItemsRow);
+      await saveBillsAndItems(bills, billItems, req.session, billMode, versions);
+    }
     res.status(201).json({ message: 'Bill saved successfully.', billId, addedItems, updatedItems });
   } catch (error) {
     sendServerError(res, 'Failed to save bill.', error);
@@ -1989,7 +2304,7 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
     const requestedBillMode = normalizeBillMode(req.body?.billMode);
 
     let activeBillMode = requestedBillMode;
-    let { bills, billItems, itemList } = await getAllData({
+    let { bills, billItems, itemList, versions } = await getAllData({
       includeBills: true,
       includeBillItems: true,
       includeItemList: true,
@@ -2013,6 +2328,7 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
         bills = fallbackData.bills;
         billItems = fallbackData.billItems;
         itemList = fallbackData.itemList;
+        versions = fallbackData.versions;
         billIndex = fallbackIndex;
       } else {
         return res.status(404).json({ error: 'Bill not found.' });
@@ -2027,7 +2343,7 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
     const payload = normalizedPayload.data;
 
     if (addedItems.length > 0 || updatedItems.length > 0) {
-      await saveItemList(nextItemList, req.session);
+      await saveItemList(nextItemList, req.session, versions.itemList);
     }
 
     const existing = bills[billIndex] || {};
@@ -2057,15 +2373,23 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
       updatedAt: new Date().toISOString()
     };
 
-    const nextBillItems = billItems.filter((row) => !billIdsMatch(row.billId, billId));
-    nextBillItems.push({
+    const updatedBillItemsRow = {
       billId,
       itemCount: payload.normalizedItems.length,
       itemsJson: JSON.stringify(payload.normalizedItems),
       updatedAt: new Date().toISOString()
-    });
+    };
 
-    await saveBillsAndItems(bills, nextBillItems, req.session, activeBillMode);
+    // In Google Sheets, write just this bill's rows, so a bill someone else adds at
+    // the same moment is never overwritten. Otherwise, a checked full write.
+    const updatedInPlace =
+      (await getStorageMode()) === 'google' &&
+      (await updateBillGoogle(bills[billIndex], updatedBillItemsRow, req.session, activeBillMode));
+    if (!updatedInPlace) {
+      const nextBillItems = billItems.filter((row) => !billIdsMatch(row.billId, billId));
+      nextBillItems.push(updatedBillItemsRow);
+      await saveBillsAndItems(bills, nextBillItems, req.session, activeBillMode, versions);
+    }
     res.json({ message: 'Bill updated successfully.', billId, addedItems, updatedItems });
   } catch (error) {
     sendServerError(res, 'Failed to update bill.', error);
@@ -2085,7 +2409,7 @@ app.post('/api/book-events', requireAuth, serializeWrites, async (req, res) => {
       return res.status(400).json({ error: 'Phone number must be a valid 10-digit number.' });
     }
 
-    const { itemList, bookEvents } = await getAllData({
+    const { itemList, bookEvents, versions } = await getAllData({
       includeBills: false,
       includeBillItems: false,
       includeItemList: true,
@@ -2112,7 +2436,7 @@ app.post('/api/book-events', requireAuth, serializeWrites, async (req, res) => {
     }
 
     if (addedItems.length > 0) {
-      await saveItemList(nextItemList, req.session);
+      await saveItemList(nextItemList, req.session, versions.itemList);
     }
 
     const requestedBookingId = String(requestedBookingIdRaw || '').trim();
@@ -2150,7 +2474,7 @@ app.post('/api/book-events', requireAuth, serializeWrites, async (req, res) => {
       createdAt
     });
 
-    await saveBookEvents(bookEvents, req.session);
+    await saveBookEvents(bookEvents, req.session, versions.bookEvents);
     res.status(201).json({ message: 'Book event saved successfully.', bookingId, addedItems });
   } catch (error) {
     sendServerError(res, 'Failed to save book event.', error);
