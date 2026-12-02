@@ -877,7 +877,8 @@ input[readonly] {
   gap: 1.5mm;
   padding: 1mm 1.2mm;
   font-size: 3.8mm;
-  color: #c62828;
+  /* Same blue as the Grand Total, which this line spells out in words. */
+  color: #0b57d0;
 }
 
 .invoice-words-label {

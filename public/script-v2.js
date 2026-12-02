@@ -1689,6 +1689,11 @@ function lockSaveAfterSuccess() {
   saveBillBtn.textContent = 'Saved';
 }
 
+// Totals on the printed bill carry the rupee symbol.
+function formatRupees(value) {
+  return `₹ ${formatMoney(value)}`;
+}
+
 function formatMoney(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) {
@@ -1988,14 +1993,14 @@ function renderPrintTemplate() {
     ptRows.appendChild(tr);
   }
 
-  ptNetTotal.textContent = formatMoney(total);
+  ptNetTotal.textContent = formatRupees(total);
   ptSgstRate.textContent = sgstRate.toFixed(2);
-  ptSgstAmt.textContent = formatMoney(sgstAmt);
+  ptSgstAmt.textContent = formatRupees(sgstAmt);
   ptCgstRate.textContent = cgstRate.toFixed(2);
-  ptCgstAmt.textContent = formatMoney(cgstAmt);
-  ptDiscount.textContent = formatMoney(discountAmount);
-  ptGrandTotal.textContent = formatMoney(grandTotal);
-  ptAmountWords.textContent = numberToWordsIndian(grandTotal);
+  ptCgstAmt.textContent = formatRupees(cgstAmt);
+  ptDiscount.textContent = formatRupees(discountAmount);
+  ptGrandTotal.textContent = formatRupees(grandTotal);
+  ptAmountWords.textContent = `Rupees ${numberToWordsIndian(grandTotal)}`;
 
   const rawNoteText = billNoteInput.value.trim();
   const noteText = rawNoteText.replace(/^note\s*[:\-]\s*/i, '');
