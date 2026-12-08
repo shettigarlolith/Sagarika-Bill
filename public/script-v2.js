@@ -1904,8 +1904,19 @@ function renderPrintTemplate() {
         : 'Subhash Nagara, Soraba Road, Chandramavina Koppalu, Railway Cross, Sagara -577401, Shimoga Dist.';
   }
   if (ptHeaderBrand) {
-    ptHeaderBrand.textContent =
-      activeBillTo === 'PAKSHIKERE' ? 'SAGARIKA ENTERPRISES' : 'SAGARIKA SHAMIYANA & DECORATORS';
+    // Pakshikere No-GST bills are issued as Sagarika Arrangers and Caterers.
+    // "SAGARIKA" keeps the full heading size; the rest of the name is 75%.
+    if (activeBillTo === 'PAKSHIKERE' && CURRENT_BILL_MODE === 'no-gst') {
+      const rest = document.createElement('span');
+      rest.style.fontSize = '0.75em';
+      rest.textContent = 'ARRANGERS AND CATERERS';
+      ptHeaderBrand.textContent = 'SAGARIKA ';
+      ptHeaderBrand.appendChild(rest);
+    } else if (activeBillTo === 'PAKSHIKERE') {
+      ptHeaderBrand.textContent = 'SAGARIKA ENTERPRISES';
+    } else {
+      ptHeaderBrand.textContent = 'SAGARIKA SHAMIYANA & DECORATORS';
+    }
   }
   if (CURRENT_BILL_MODE === 'no-gst') {
     if (ptBankTitle) ptBankTitle.textContent = '';
