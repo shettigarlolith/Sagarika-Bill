@@ -1215,14 +1215,21 @@ function createRow(item = { slNo: '', item: '', quantity: '#', amount: 0 }) {
   const manualMode = isManualQuantity(quantityValue);
 
   row.innerHTML = `
-    <td><input type="number" class="slNo" min="1" value="${escapeHtml(item.slNo)}" required /></td>
+    <td><input type="number" class="slNo" min="1" value="${escapeHtml(item.slNo)}" readonly tabindex="-1" title="Numbered automatically. Drag the ⇅ handle to move this row." /></td>
     <td>
       <input type="text" class="item" placeholder="Type item name" value="${escapeHtml(selectedItemValue)}" autocomplete="off" required />
     </td>
     <td><input type="text" class="quantity" value="${escapeHtml(quantityValue)}" placeholder="#" required /></td>
     <td><input type="number" class="amount" min="0" step="0.01" value="${escapeHtml(Number(item.amount || 0).toFixed(2))}" ${manualMode ? '' : 'readonly'} /></td>
-    <td><button type="button" class="btn btn-danger remove-btn" aria-label="Remove item row" title="Remove item row">X</button></td>
+    <td>
+      <div class="row-actions">
+        <button type="button" class="btn row-drag-handle" aria-label="Drag to move this row" title="Drag to move this row">⇅</button>
+        <button type="button" class="btn btn-danger remove-btn" aria-label="Remove item row" title="Remove item row">X</button>
+      </div>
+    </td>
   `;
+
+  row.querySelector('.row-drag-handle').addEventListener('pointerdown', (event) => startRowDrag(event, row));
 
   row.querySelector('.remove-btn').addEventListener('click', () => {
     row.remove();
@@ -1303,24 +1310,75 @@ function moveRowByOffset(row, offset) {
   saveDraftToStorage();
 }
 
-let draggingSubjectRow = null;
-
-function handleSubjectDragStart(event, row) {
-  draggingSubjectRow = row;
-  row.classList.add('is-dragging');
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', 'subject-row');
+// Rows (items and subjects) move by holding the drag handle and sliding up or down.
+// Pointer events work the same with a mouse and on a phone's touch screen. The row
+// "floats" while it moves, and the serial numbers follow its new place at once.
+function startRowDrag(event, row) {
+  if (isFormReadOnly || (event.pointerType === 'mouse' && event.button !== 0)) {
+    return;
   }
-}
+  event.preventDefault();
+  const pointerId = event.pointerId;
+  row.classList.add('is-floating');
+  document.body.classList.add('row-drag-active');
 
-function handleSubjectDragEnd(row) {
-  row.classList.remove('is-dragging');
-  draggingSubjectRow = null;
-  unlockSaveOnChange();
-  recalculate();
-  renumberRows();
-  saveDraftToStorage();
+  let lastY = event.clientY;
+  let scrollTimer = null;
+
+  const placeRowAt = (y) => {
+    const others = [...itemsBody.children].filter((other) => other !== row);
+    const before = others.find((other) => {
+      const rect = other.getBoundingClientRect();
+      return y < rect.top + rect.height / 2;
+    });
+    if (before) {
+      if (row.nextElementSibling !== before) itemsBody.insertBefore(row, before);
+    } else if (itemsBody.lastElementChild !== row) {
+      itemsBody.appendChild(row);
+    }
+    renumberRows();
+  };
+
+  // While the finger or mouse rests near the top or bottom of the screen, keep
+  // scrolling (a finger held still sends no move events) and keep placing the row.
+  const scrollStep = () => {
+    const edge = 90;
+    let delta = 0;
+    if (lastY < edge) delta = -12;
+    else if (lastY > window.innerHeight - edge) delta = 12;
+    if (delta) {
+      window.scrollBy(0, delta);
+      placeRowAt(lastY);
+    }
+  };
+
+  // Listen on the whole page: moving the row in the table makes the browser drop
+  // any capture on the handle, so handle-only listeners would miss the release.
+  const onMove = (moveEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
+    moveEvent.preventDefault();
+    lastY = moveEvent.clientY;
+    placeRowAt(lastY);
+  };
+
+  const onEnd = (endEvent) => {
+    if (endEvent.pointerId !== pointerId) return;
+    clearInterval(scrollTimer);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    window.removeEventListener('pointercancel', onEnd);
+    row.classList.remove('is-floating');
+    document.body.classList.remove('row-drag-active');
+    unlockSaveOnChange();
+    recalculate();
+    renumberRows();
+    saveDraftToStorage();
+  };
+
+  window.addEventListener('pointermove', onMove, { passive: false });
+  window.addEventListener('pointerup', onEnd);
+  window.addEventListener('pointercancel', onEnd);
+  scrollTimer = setInterval(scrollStep, 16);
 }
 
 function createSubjectRow(value = '') {
@@ -1329,7 +1387,7 @@ function createSubjectRow(value = '') {
   row.dataset.rowType = 'subject';
   row.innerHTML = `
     <td class="subject-row-handle-cell">
-      <button type="button" class="btn drag-handle-btn" draggable="true" aria-label="Drag subject row" title="Drag subject row">✋</button>
+      <button type="button" class="btn drag-handle-btn row-drag-handle" aria-label="Drag to move this row" title="Drag to move this row">✋</button>
     </td>
     <td colspan="3">
       <input type="text" class="subject-row-input" placeholder="Write subject or any content" value="${escapeHtml(value)}" />
@@ -1341,9 +1399,7 @@ function createSubjectRow(value = '') {
     </td>
   `;
 
-  const dragHandle = row.querySelector('.drag-handle-btn');
-  dragHandle.addEventListener('dragstart', (event) => handleSubjectDragStart(event, row));
-  dragHandle.addEventListener('dragend', () => handleSubjectDragEnd(row));
+  row.querySelector('.row-drag-handle').addEventListener('pointerdown', (event) => startRowDrag(event, row));
 
   row.querySelector('.remove-btn').addEventListener('click', () => {
     row.remove();
@@ -1578,10 +1634,11 @@ function setFormReadOnly(readOnly) {
         subjectInput.readOnly = readOnly;
       }
       row.querySelector('.remove-btn').disabled = readOnly;
+      row.querySelector('.row-drag-handle').disabled = readOnly;
       return;
     }
 
-    row.querySelector('.slNo').readOnly = readOnly;
+    row.querySelector('.row-drag-handle').disabled = readOnly;
     row.querySelector('.item').disabled = readOnly;
     row.querySelector('.quantity').readOnly = readOnly;
     row.querySelector('.amount').readOnly = readOnly || !isManualQuantity(row.querySelector('.quantity').value);
@@ -2726,35 +2783,6 @@ if (withGstModeBtn) {
   });
 }
 
-if (itemsBody) {
-  itemsBody.addEventListener('dragover', (event) => {
-    if (!draggingSubjectRow) {
-      return;
-    }
-
-    event.preventDefault();
-    const targetRow = event.target.closest('tr');
-    if (!targetRow || targetRow === draggingSubjectRow || targetRow.parentElement !== itemsBody) {
-      return;
-    }
-
-    const rect = targetRow.getBoundingClientRect();
-    const insertBefore = event.clientY < rect.top + rect.height / 2;
-    if (insertBefore) {
-      itemsBody.insertBefore(draggingSubjectRow, targetRow);
-    } else {
-      itemsBody.insertBefore(draggingSubjectRow, targetRow.nextElementSibling);
-    }
-  });
-
-  itemsBody.addEventListener('drop', (event) => {
-    if (!draggingSubjectRow) {
-      return;
-    }
-    event.preventDefault();
-  });
-}
-
 addItemBtn.addEventListener('click', () => {
   if (isFormReadOnly) {
     return;
@@ -2763,6 +2791,13 @@ addItemBtn.addEventListener('click', () => {
   addDefaultRow();
   recalculate();
   saveDraftToStorage();
+  // Show the new row: drag its ⇅ handle to move it between other items.
+  const newRow = [...itemsBody.querySelectorAll('tr')].filter((row) => row.dataset.rowType !== 'subject').pop();
+  if (newRow) {
+    newRow.classList.add('is-new-row');
+    newRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => newRow.classList.remove('is-new-row'), 2500);
+  }
 });
 
 [gstInput, discountInput].forEach((input) => {

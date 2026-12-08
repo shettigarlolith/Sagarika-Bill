@@ -719,11 +719,17 @@
     background: var(--ui-gold-soft);
   }
 
-  body .drag-handle-btn {
+  body .drag-handle-btn,
+  body .row-drag-handle {
     border: 1px dashed var(--ui-line-strong);
     border-radius: 8px;
     background: var(--ui-surface);
     color: var(--ui-muted);
+  }
+
+  body #itemsTable .row-drag-handle {
+    min-height: 36px;
+    padding: 0 10px;
   }
 
   /* ------------------------------------------------------ action areas */
@@ -1781,6 +1787,18 @@
     body .items-table tbody td:first-child::before { content: 'Item'; }
     body .items-table tbody td:nth-child(2)::before { content: 'Price'; }
     body .items-table tbody td:last-child { align-self: end; }
+
+    /* Phone: a clear "⇅ Move" handle beside Remove */
+    body #itemsTable tr:not(.subject-row) .row-drag-handle {
+      flex: 0 0 42%;
+      min-height: 40px;
+      font-weight: 700;
+      color: var(--ui-text, inherit);
+    }
+    body #itemsTable tr:not(.subject-row) .row-drag-handle::after {
+      content: ' Move';
+      font-size: 13px;
+    }
 
     body #itemsTable .remove-btn,
     body #eventItemsTable .remove-btn,
