@@ -66,6 +66,9 @@ const server = app.listen(0, async () => {
         const [, r2] = await call('POST', '/api/bills', { ...bill, billMode: mode, gst, discount: 12 }, token);
         check(`${mode}: old page sending 12% becomes ₹243.60`, (await find(r2 && r2.billId))?.discountAmount === 243.6);
 
+        const [, rEvent] = await call('POST', '/api/bills', { ...bill, billMode: mode, gst, event: 'Wedding' }, token);
+        check(`${mode}: event name saved with the bill`, (await find(rEvent && rEvent.billId))?.event === 'Wedding');
+
         const [s3] = await call('POST', '/api/bills', { ...bill, billMode: mode, gst, discountAmount: 999999 }, token);
         check(`${mode}: discount above bill total refused`, s3 === 400);
         const [s4] = await call('POST', '/api/bills', { ...bill, billMode: mode, gst, discountAmount: -5 }, token);

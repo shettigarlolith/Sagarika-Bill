@@ -544,7 +544,7 @@ function appendMissingItemsToItemList(itemList, items) {
 }
 
 function buildNormalizedBillPayload(body, itemList) {
-  const { billId, billDate, eventDay, billMode, customerName, customerDetail, phoneNumber, gstNo, eWay, address, note, items, gst, discount, discountAmount: requestedDiscountAmount } = body || {};
+  const { billId, billDate, eventDay, billMode, customerName, customerDetail, event: eventName, phoneNumber, gstNo, eWay, address, note, items, gst, discount, discountAmount: requestedDiscountAmount } = body || {};
 
   const rawItems = Array.isArray(items) ? items : [];
   const meaningfulRows = rawItems.filter((item) => {
@@ -671,6 +671,7 @@ function buildNormalizedBillPayload(body, itemList) {
       billMode: String(billMode || '').trim().toLowerCase(),
       customerName: customerName || 'Walk-in Customer',
       customerDetail: String(customerDetail || '').trim(),
+      event: String(eventName || '').trim(),
       phoneNumber: normalizedPhone,
       gstNo: String(gstNo || '').trim(),
       eWay: String(eWay || '').trim(),
@@ -2262,6 +2263,7 @@ app.post('/api/bills', requireAuth, serializeWrites, async (req, res) => {
       billMode: payload.billMode,
       customerName: payload.customerName,
       customerDetail: payload.customerDetail,
+      event: payload.event,
       phoneNumber: payload.phoneNumber,
       gstNo: payload.gstNo,
       eWay: payload.eWay,
@@ -2365,6 +2367,7 @@ app.put('/api/bills/:billId', requireAuth, serializeWrites, async (req, res) => 
       billMode: persistedBillMode,
       customerName: payload.customerName,
       customerDetail: payload.customerDetail,
+      event: payload.event,
       phoneNumber: payload.phoneNumber,
       gstNo: payload.gstNo,
       eWay: payload.eWay,

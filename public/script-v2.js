@@ -11,6 +11,9 @@ const billingModeRow = document.querySelector('.billing-mode-row');
 const billForm = document.getElementById('billForm');
 const customerNameInput = document.getElementById('customerName');
 const customerDetailInput = document.getElementById('customerDetail');
+const billEventInput = document.getElementById('billEvent');
+const ptEvent = document.getElementById('ptEvent');
+const viewBillsBtn = document.getElementById('viewBillsBtn');
 const gstNoInput = document.getElementById('gstNo');
 const eWayInput = document.getElementById('eWay');
 const addressInput = document.getElementById('address');
@@ -415,6 +418,7 @@ function getCurrentBillSnapshot() {
     eventDay: String(eventDayInput?.value || '').trim(),
     customerName: String(customerNameInput.value || '').trim(),
     customerDetail: String(customerDetailInput?.value || '').trim(),
+    event: String(billEventInput?.value || '').trim(),
     phoneNumber: onlyDigits(phoneNumberInput.value).slice(0, 10),
     gstNo: String(gstNoInput.value || '').trim(),
     eWay: String(eWayInput.value || '').trim(),
@@ -472,6 +476,7 @@ function hasMeaningfulBillInput() {
   const hasTextInput =
     String(customerNameInput.value || '').trim() ||
     String(customerDetailInput?.value || '').trim() ||
+    String(billEventInput?.value || '').trim() ||
     String(phoneNumberInput.value || '').trim() ||
     String(gstNoInput.value || '').trim() ||
     String(eWayInput.value || '').trim() ||
@@ -1832,6 +1837,7 @@ function saveDraftToStorage() {
       eventDay: eventDayInput?.value || '',
       customerName: customerNameInput.value || '',
       customerDetail: customerDetailInput?.value || '',
+      event: billEventInput?.value || '',
       phoneNumber: phoneNumberInput.value || '',
       gstNo: gstNoInput.value || '',
       eWay: eWayInput.value || '',
@@ -1873,6 +1879,9 @@ function setFormReadOnly(readOnly) {
   customerNameInput.readOnly = readOnly;
   if (customerDetailInput) {
     customerDetailInput.readOnly = readOnly;
+  }
+  if (billEventInput) {
+    billEventInput.readOnly = readOnly;
   }
   phoneNumberInput.readOnly = readOnly;
   gstNoInput.readOnly = readOnly;
@@ -1982,6 +1991,9 @@ function populateBillForm(bill) {
   customerNameInput.value = bill.customerName || '';
   if (customerDetailInput) {
     customerDetailInput.value = String(bill.customerDetail || '');
+  }
+  if (billEventInput) {
+    billEventInput.value = String(bill.event || '');
   }
   phoneNumberInput.value = onlyDigits(bill.phoneNumber || '').slice(0, 10);
   gstNoInput.value = String(bill.gstNo || '');
@@ -2237,6 +2249,9 @@ function renderPrintTemplate() {
   if (ptCustomerDetail) {
     ptCustomerDetail.textContent = String(customerDetailInput?.value || '').trim() || '-';
   }
+  if (ptEvent) {
+    ptEvent.textContent = String(billEventInput?.value || '').trim() || '-';
+  }
   ptPhone.textContent = phoneNumberInput.value || '-';
   if (ptHeaderGstin) {
     ptHeaderGstin.textContent = activeBillTo === 'PAKSHIKERE' ? '29AFVFS9308D1ZC' : '29AJQPR8127A1ZV.';
@@ -2478,6 +2493,7 @@ function validateBillAndGetPayload() {
     billMode: CURRENT_BILL_MODE,
     customerName: customerNameInput.value.trim() || 'Walk-in Customer',
     customerDetail: String(customerDetailInput?.value || '').trim(),
+    event: String(billEventInput?.value || '').trim(),
     phoneNumber,
     gstNo: gstNoInput.value.trim(),
     eWay: eWayInput.value.trim(),
@@ -2806,10 +2822,76 @@ function bookingMatchesSearchQuery(booking, rawQuery) {
   );
 }
 
+/* ---------- Unsaved bill: ask before another bill replaces it ---------- */
+
+let unsavedBillModal = null;
+
+// Resolves 'save', 'discard' or null (cancel).
+function askUnsavedBillChoice() {
+  return new Promise((resolve) => {
+    if (!unsavedBillModal) {
+      unsavedBillModal = document.createElement('div');
+      unsavedBillModal.className = 'choice-modal unsaved-bill-modal';
+      unsavedBillModal.setAttribute('aria-hidden', 'true');
+      unsavedBillModal.innerHTML = `
+        <div class="choice-dialog" role="dialog" aria-modal="true" aria-labelledby="unsavedBillTitle">
+          <h3 id="unsavedBillTitle">Unsaved bill</h3>
+          <p class="unsaved-bill-text"></p>
+          <div class="choice-actions">
+            <button type="button" class="btn btn-primary" data-choice="save">Save</button>
+            <button type="button" class="btn btn-secondary" data-choice="discard">Don't save</button>
+            <button type="button" class="btn" data-choice="cancel">Cancel</button>
+          </div>
+        </div>`;
+      document.body.appendChild(unsavedBillModal);
+    }
+    const modal = unsavedBillModal;
+    modal.querySelector('.unsaved-bill-text').textContent =
+      'You have a bill that is not saved yet. Save it before opening another bill?';
+    const onClick = (event) => {
+      const button = event.target.closest('[data-choice]');
+      if (!button && event.target !== modal) {
+        return;
+      }
+      const choice = button ? button.dataset.choice : 'cancel';
+      modal.classList.remove('is-open');
+      modal.setAttribute('aria-hidden', 'true');
+      modal.removeEventListener('click', onClick);
+      resolve(choice === 'cancel' ? null : choice);
+    };
+    modal.addEventListener('click', onClick);
+    modal.classList.add('is-open');
+    modal.setAttribute('aria-hidden', 'false');
+    modal.querySelector('[data-choice="save"]').focus();
+  });
+}
+
+// True when it is fine to replace the bill on screen with another one.
+async function confirmLeaveCurrentBill() {
+  if (isSaving) {
+    showSavingInProgressWarning();
+    return false;
+  }
+  if (!hasPendingBillChanges()) {
+    return true;
+  }
+  const choice = await askUnsavedBillChoice();
+  if (choice === 'discard') {
+    return true;
+  }
+  if (choice === 'save') {
+    return Boolean(await saveWithLoadedBillChoice());
+  }
+  return false;
+}
+
 async function searchBills(rawQuery) {
   const query = String(rawQuery || '').trim();
   if (!query) {
     setStatusMessage('Enter phone number, bill number, or name to search.');
+    return;
+  }
+  if (!(await confirmLeaveCurrentBill())) {
     return;
   }
 
@@ -2934,7 +3016,9 @@ function loadBookingIntoBillForm(booking) {
   const noteParts = [];
   const eventName = String(booking.event || '').trim();
   const eventNote = String(booking.note || '').trim();
-  if (eventName) {
+  if (billEventInput) {
+    billEventInput.value = eventName;
+  } else if (eventName) {
     noteParts.push(`Event: ${eventName}`);
   }
   if (eventNote) {
@@ -3237,6 +3321,9 @@ clearSearchBtn.addEventListener('click', () => {
   if (customerDetailInput) {
     customerDetailInput.value = '';
   }
+  if (billEventInput) {
+    billEventInput.value = '';
+  }
   phoneNumberInput.value = '';
   gstNoInput.value = '';
   eWayInput.value = '';
@@ -3368,9 +3455,195 @@ try {
   applyTheme('light');
 }
 
+/* ---------- View Bills: list of all saved GST / No GST bills ---------- */
+
+// Event name of a bill; older bills only had it in the note as "Event: ...".
+function getBillEventName(bill) {
+  const saved = String(bill?.event || '').trim();
+  if (saved) {
+    return saved;
+  }
+  const fromNote = String(bill?.note || '').match(/^\s*Event\s*:\s*(.+)$/im);
+  return fromNote ? fromNote[1].trim() : '';
+}
+
+function billListDate(value) {
+  const normalized = normalizeBillDateForInput(value);
+  return normalized ? formatDateForPrint(normalized) : '-';
+}
+
+let viewBillsModal = null;
+let viewBillsMode = '';
+let viewBillsRows = [];
+
+function ensureViewBillsModal() {
+  if (viewBillsModal) {
+    return viewBillsModal;
+  }
+  viewBillsModal = document.createElement('div');
+  viewBillsModal.className = 'choice-modal view-bills-modal';
+  viewBillsModal.setAttribute('aria-hidden', 'true');
+  viewBillsModal.innerHTML = `
+    <div class="choice-dialog view-bills-dialog" role="dialog" aria-modal="true" aria-labelledby="viewBillsTitle">
+      <div class="view-bills-head">
+        <h3 id="viewBillsTitle">All Bills</h3>
+        <button type="button" class="btn view-bills-close" aria-label="Close">✕</button>
+      </div>
+      <div class="view-bills-modes" role="group" aria-label="Bill type">
+        <button type="button" class="btn view-bills-mode" data-mode="with-gst">GST</button>
+        <button type="button" class="btn view-bills-mode" data-mode="no-gst">No GST</button>
+      </div>
+      <p class="view-bills-status"></p>
+      <div class="view-bills-wrap">
+        <table class="view-bills-table">
+          <thead>
+            <tr><th>Sl No</th><th>Name</th><th>Phone Number</th><th>Event</th><th>Event Date</th><th>Bill Date</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>`;
+  document.body.appendChild(viewBillsModal);
+
+  viewBillsModal.addEventListener('click', (event) => {
+    if (event.target === viewBillsModal || event.target.closest('.view-bills-close')) {
+      closeViewBills();
+      return;
+    }
+    const modeBtn = event.target.closest('.view-bills-mode');
+    if (modeBtn) {
+      loadViewBills(modeBtn.dataset.mode);
+      return;
+    }
+    const row = event.target.closest('tr[data-index]');
+    if (row) {
+      openBillFromList(viewBillsRows[Number(row.dataset.index)]);
+    }
+  });
+  return viewBillsModal;
+}
+
+function closeViewBills() {
+  if (!viewBillsModal) {
+    return;
+  }
+  viewBillsModal.classList.remove('is-open');
+  viewBillsModal.setAttribute('aria-hidden', 'true');
+}
+
+async function loadViewBills(mode) {
+  const modal = ensureViewBillsModal();
+  viewBillsMode = mode === 'no-gst' ? 'no-gst' : 'with-gst';
+  modal.querySelectorAll('.view-bills-mode').forEach((btn) => {
+    const active = btn.dataset.mode === viewBillsMode;
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-secondary', !active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  const status = modal.querySelector('.view-bills-status');
+  const body = modal.querySelector('tbody');
+  status.textContent = 'Loading bills...';
+  body.innerHTML = '';
+  viewBillsRows = [];
+
+  try {
+    const response = await authFetch(apiUrl('bills', `billMode=${viewBillsMode}`));
+    const data = await parseJsonResponse(response);
+    if (!response.ok || !Array.isArray(data)) {
+      throw new Error((data && (data.error || data.details)) || 'Failed to load bills.');
+    }
+    if (viewBillsMode !== (mode === 'no-gst' ? 'no-gst' : 'with-gst')) {
+      return; // Another tab was chosen meanwhile.
+    }
+    // Newest bill first.
+    viewBillsRows = [...data].sort((a, b) => {
+      const byDate = String(normalizeBillDateForInput(b.billDate) || '').localeCompare(String(normalizeBillDateForInput(a.billDate) || ''));
+      return byDate || String(b.billId || '').localeCompare(String(a.billId || ''), undefined, { numeric: true });
+    });
+    const label = viewBillsMode === 'no-gst' ? 'No GST' : 'GST';
+    status.textContent = viewBillsRows.length
+      ? `${viewBillsRows.length} ${label} bill${viewBillsRows.length > 1 ? 's' : ''}. Tap a bill to open it.`
+      : `No ${label} bills saved yet.`;
+    body.innerHTML = viewBillsRows
+      .map(
+        (bill, index) => `<tr data-index="${index}" title="Open bill ${escapeHtml(bill.billId)}">
+          <td data-label="Sl No">${index + 1}</td>
+          <td data-label="Name"><span class="view-bills-num">${index + 1}. </span>${escapeHtml(bill.customerName || 'Walk-in Customer')}</td>
+          <td data-label="Phone">${escapeHtml(bill.phoneNumber || '-')}</td>
+          <td data-label="Event">${escapeHtml(getBillEventName(bill) || '-')}</td>
+          <td data-label="Event Date">${escapeHtml(billListDate(bill.eventDay))}</td>
+          <td data-label="Bill Date">${escapeHtml(billListDate(bill.billDate))}</td>
+        </tr>`
+      )
+      .join('');
+  } catch (error) {
+    status.textContent = error.message || 'Failed to load bills.';
+  }
+}
+
+function openViewBills() {
+  const modal = ensureViewBillsModal();
+  modal.classList.add('is-open');
+  modal.setAttribute('aria-hidden', 'false');
+  loadViewBills(CURRENT_BILL_MODE || 'with-gst');
+}
+
+// Opens a bill from the list: on this page if it is the same type, otherwise on the other bill page.
+async function openBillFromList(bill) {
+  if (!bill) {
+    return;
+  }
+  closeViewBills();
+  if (viewBillsMode === CURRENT_BILL_MODE) {
+    if (!(await confirmLeaveCurrentBill())) {
+      return;
+    }
+    matchedBills = [bill];
+    currentBillIndex = 0;
+    hideBillSelector();
+    populateBillForm(bill);
+    editBillBtn.disabled = false;
+    setStatusMessage(`Bill ${bill.billId} opened.`, 'success');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  navigateWithAutoSave(`${viewBillsMode}.html?openBill=${encodeURIComponent(bill.billId)}`);
+}
+
+// After coming from the other bill page's list: open the chosen bill here.
+async function openBillFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const billId = params.get('openBill');
+  if (!billId || !CURRENT_BILL_MODE) {
+    return;
+  }
+  history.replaceState(null, '', window.location.pathname);
+  try {
+    const response = await authFetch(apiUrl('bills', withCurrentBillModeQuery()));
+    const data = await parseJsonResponse(response);
+    const bill = (Array.isArray(data) ? data : []).find(
+      (entry) => String(entry.billId || '').toLowerCase() === billId.toLowerCase()
+    );
+    if (!bill) {
+      setStatusMessage(`Bill ${billId} was not found.`);
+      return;
+    }
+    matchedBills = [bill];
+    currentBillIndex = 0;
+    populateBillForm(bill);
+    editBillBtn.disabled = false;
+  } catch {
+    setStatusMessage(`Could not open bill ${billId}.`);
+  }
+}
+
+if (viewBillsBtn) {
+  viewBillsBtn.addEventListener('click', openViewBills);
+}
+
 setBillingDeskModeSelectionVisible(IS_BILL_MODE_SELECTOR_PAGE);
 if (!IS_BILL_MODE_SELECTOR_PAGE) {
-  loadItemsFromExcel();
+  loadItemsFromExcel().then(openBillFromUrl);
   refreshNextBillNumber();
   renderBillNumber();
   hideBillSelector();

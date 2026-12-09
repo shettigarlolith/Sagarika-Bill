@@ -3003,3 +3003,165 @@
     font-weight: 600;
   }
 }
+
+/* ==========================================================================
+   Bill Desk: View Bills list (script-v2.js)
+   ========================================================================== */
+@media screen {
+  body .view-bills-modal .choice-dialog.view-bills-dialog {
+    width: min(900px, calc(100vw - 24px));
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+    padding: 18px;
+  }
+
+  body .view-bills-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  body .view-bills-head h3 {
+    margin: 0;
+  }
+
+  body .view-bills-close {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+  }
+
+  body .view-bills-modes {
+    display: flex;
+    gap: 8px;
+    margin: 12px 0 6px;
+  }
+
+  body .view-bills-mode {
+    flex: 1 1 0;
+    min-height: 42px;
+  }
+
+  body .view-bills-status {
+    margin: 6px 0 10px;
+    color: var(--ui-muted);
+    font-size: 13.5px;
+  }
+
+  body .view-bills-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+  }
+
+  body .view-bills-table {
+    width: 100%;
+    min-width: 620px;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+
+  body .view-bills-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 10px;
+    background: var(--ui-surface-2, var(--ui-surface));
+    border-bottom: 1px solid var(--ui-line);
+    text-align: left;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+
+  body .view-bills-table td {
+    padding: 10px;
+    border-bottom: 1px solid var(--ui-line);
+    vertical-align: top;
+  }
+
+  body .view-bills-table td:first-child,
+  body .view-bills-table th:first-child {
+    width: 56px;
+    text-align: center;
+  }
+
+  body .view-bills-table td:nth-child(3),
+  body .view-bills-table td:nth-child(5),
+  body .view-bills-table td:nth-child(6) {
+    white-space: nowrap;
+  }
+
+  body .view-bills-table tbody tr {
+    cursor: pointer;
+  }
+
+  body .view-bills-table tbody tr:hover,
+  body .view-bills-table tbody tr:focus-within {
+    background: var(--ui-primary-soft);
+  }
+}
+
+/* View Bills on phones: each bill is a small card instead of a wide table row. */
+@media screen and (max-width: 640px) {
+  body .view-bills-table {
+    min-width: 0;
+  }
+
+  body .view-bills-table thead {
+    display: none;
+  }
+
+  body .view-bills-table,
+  body .view-bills-table tbody {
+    display: block;
+  }
+
+  body .view-bills-table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--ui-line);
+  }
+
+  body .view-bills-table td {
+    padding: 0;
+    border: 0;
+    white-space: normal !important;
+    text-align: left !important;
+    width: auto !important;
+  }
+
+  body .view-bills-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--ui-muted);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  /* "1. Name" across the top of each card */
+  body .view-bills-table td[data-label='Sl No'] {
+    display: none;
+  }
+
+  body .view-bills-table td[data-label='Name'] {
+    grid-column: 1 / -1;
+    font-weight: 700;
+    font-size: 15px;
+  }
+
+  body .view-bills-table td[data-label='Name']::before {
+    display: none;
+  }
+}
+
+@media screen and (min-width: 641px) {
+  body .view-bills-num {
+    display: none;
+  }
+}
