@@ -1136,10 +1136,12 @@ function selectItemSuggestion(value) {
     return;
   }
   activeItemInput.value = String(value || '');
+  const pickedRow = activeItemInput.closest('tr');
   recalculate();
   unlockSaveOnChange();
   saveDraftToStorage();
   hideItemSuggestionMenu();
+  checkRowSpelling(pickedRow);
 }
 
 function onItemInputKeydown(event) {
@@ -1207,17 +1209,258 @@ window.addEventListener(
   true
 );
 
+/* ---------- Spelling help for item names (dictionary in item-dictionary.js) ---------- */
+
+// Same key as the Item List page, so "Keep" on either page is remembered on both.
+const SPELL_KEEP_KEY = 'sagarika_spell_keep_v1';
+const keptSpellNames = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SPELL_KEEP_KEY) || '[]');
+    return new Set(Array.isArray(saved) ? saved : []);
+  } catch {
+    return new Set();
+  }
+})();
+
+function rememberKeptSpelling(name) {
+  keptSpellNames.add(String(name || '').trim().toLowerCase());
+  try {
+    localStorage.setItem(SPELL_KEEP_KEY, JSON.stringify([...keptSpellNames]));
+  } catch {
+    // The choice still holds until the page reloads.
+  }
+}
+
+function isItemListName(name) {
+  return Object.prototype.hasOwnProperty.call(productPrices, name);
+}
+
+// Tidies spaces and capitals of a typed name. Names already in the Item List
+// are left exactly as they are, so their price still matches.
+function tidyItemNameInput(input) {
+  const spell = window.SagarikaSpell;
+  const value = String(input?.value || '');
+  if (!spell || !value.trim() || isItemListName(value.trim())) {
+    return false;
+  }
+  const tidied = spell.tidy(value);
+  if (tidied === value) {
+    return false;
+  }
+  input.value = tidied;
+  return true;
+}
+
+function spellingSuggestionFor(name) {
+  const value = String(name || '').trim();
+  if (!value || !window.SagarikaSpell || keptSpellNames.has(value.toLowerCase())) {
+    return '';
+  }
+  const spell = window.SagarikaSpell;
+  // Suggest the tidy form too ("F.Dram" -> "F. Drum"), except for names already in the Item List.
+  return spell.check(isItemListName(value) ? value : spell.tidy(value));
+}
+
+function applyRowSpelling(row, suggestion) {
+  const input = row.querySelector('.item');
+  input.value = suggestion;
+  recalculate();
+  unlockSaveOnChange();
+  saveDraftToStorage();
+  checkRowSpelling(row);
+}
+
+function checkRowSpelling(row) {
+  const input = row?.querySelector('.item');
+  const hint = row?.querySelector('.spell-hint');
+  if (!input || !hint) {
+    return;
+  }
+  const suggestion = isFormReadOnly ? '' : spellingSuggestionFor(input.value);
+  // Same hint already showing: keep its buttons, so the tap that caused this check still lands.
+  if (suggestion && suggestion === row.dataset.suggestion && !hint.hidden && hint.childElementCount) {
+    return;
+  }
+  row.classList.toggle('has-spell-hint', Boolean(suggestion));
+  row.dataset.suggestion = suggestion;
+  hint.hidden = !suggestion;
+  hint.replaceChildren();
+  if (!suggestion) {
+    return;
+  }
+
+  const apply = document.createElement('button');
+  apply.type = 'button';
+  apply.className = 'spell-apply';
+  apply.textContent = suggestion;
+  apply.title = 'Use this spelling';
+  apply.addEventListener('click', () => applyRowSpelling(row, suggestion));
+
+  const keep = document.createElement('button');
+  keep.type = 'button';
+  keep.className = 'spell-keep';
+  keep.textContent = 'Keep mine';
+  keep.title = 'Keep this spelling and stop suggesting';
+  keep.addEventListener('click', () => {
+    rememberKeptSpelling(input.value);
+    checkRowSpelling(row);
+  });
+
+  // Pressing a hint button must not blur the name box first (that re-checks the row).
+  [apply, keep].forEach((button) => button.addEventListener('pointerdown', (event) => event.preventDefault()));
+  const mark = document.createElement('span');
+  mark.className = 'spell-hint-mark';
+  mark.textContent = 'Spelling mistake.';
+  hint.append(mark, ' Did you mean ', apply, '?', keep);
+}
+
+function hideAllSpellingHints() {
+  itemsBody.querySelectorAll('tr.has-spell-hint').forEach((row) => {
+    row.classList.remove('has-spell-hint');
+    row.dataset.suggestion = '';
+    const hint = row.querySelector('.spell-hint');
+    if (hint) {
+      hint.hidden = true;
+      hint.replaceChildren();
+    }
+  });
+}
+
+// Every item row whose name may be misspelt, with the suggested spelling.
+function collectSpellingProblems() {
+  const problems = [];
+  itemsBody.querySelectorAll('tr').forEach((row) => {
+    if (row.dataset.rowType === 'subject') {
+      return;
+    }
+    const input = row.querySelector('.item');
+    if (tidyItemNameInput(input)) {
+      recalculate();
+    }
+    const suggestion = spellingSuggestionFor(input.value);
+    if (suggestion) {
+      problems.push({ row, typed: input.value.trim(), suggestion });
+    }
+  });
+  return problems;
+}
+
+let spellingModal = null;
+
+function ensureSpellingModal() {
+  if (spellingModal) {
+    return spellingModal;
+  }
+  spellingModal = document.createElement('div');
+  spellingModal.className = 'choice-modal spell-check-modal';
+  spellingModal.setAttribute('aria-hidden', 'true');
+  spellingModal.innerHTML = `
+    <div class="choice-dialog" role="dialog" aria-modal="true" aria-labelledby="spellCheckTitle">
+      <div class="spell-check-head">
+        <span class="spell-check-icon" aria-hidden="true">!</span>
+        <h3 id="spellCheckTitle">Spelling mistake: needs fixing</h3>
+      </div>
+      <p class="spell-check-intro"></p>
+      <ul class="spell-check-list"></ul>
+      <div class="choice-actions">
+        <button type="button" class="btn btn-primary spell-fix-all">Fix all</button>
+        <button type="button" class="btn btn-secondary spell-keep-all">Keep as typed</button>
+      </div>
+    </div>`;
+  document.body.appendChild(spellingModal);
+  return spellingModal;
+}
+
+// Resolves 'fix', 'keep' or null (closed without choosing).
+function askSpellingChoice(problems) {
+  return new Promise((resolve) => {
+    const modal = ensureSpellingModal();
+    const list = modal.querySelector('.spell-check-list');
+    list.replaceChildren(
+      ...problems.map(({ typed, suggestion }) => {
+        const li = document.createElement('li');
+        const wrong = document.createElement('span');
+        wrong.className = 'spell-check-wrong';
+        wrong.textContent = typed;
+        const right = document.createElement('strong');
+        right.textContent = suggestion;
+        li.append(wrong, ' → ', right);
+        return li;
+      })
+    );
+    const fixBtn = modal.querySelector('.spell-fix-all');
+    const keepBtn = modal.querySelector('.spell-keep-all');
+    fixBtn.textContent = problems.length > 1 ? 'Fix all' : 'Fix it';
+    modal.querySelector('.spell-check-intro').textContent =
+      problems.length > 1
+        ? `${problems.length} item names are spelt wrong. The bill prints exactly as written, so please fix them before saving.`
+        : 'This item name is spelt wrong. The bill prints exactly as written, so please fix it before saving.';
+
+    const cleanup = (choice) => {
+      modal.classList.remove('is-open');
+      modal.setAttribute('aria-hidden', 'true');
+      fixBtn.removeEventListener('click', onFix);
+      keepBtn.removeEventListener('click', onKeep);
+      modal.removeEventListener('click', onBackdrop);
+      resolve(choice);
+    };
+    const onFix = () => cleanup('fix');
+    const onKeep = () => cleanup('keep');
+    const onBackdrop = (event) => {
+      if (event.target === modal) {
+        cleanup(null);
+      }
+    };
+
+    fixBtn.addEventListener('click', onFix);
+    keepBtn.addEventListener('click', onKeep);
+    modal.addEventListener('click', onBackdrop);
+    modal.classList.add('is-open');
+    modal.setAttribute('aria-hidden', 'false');
+    fixBtn.focus();
+  });
+}
+
+// Before saving: offer to fix any misspelt item names. Returns false if the person closed the box.
+async function confirmItemSpellings() {
+  const problems = collectSpellingProblems();
+  if (problems.length === 0) {
+    return true;
+  }
+  const choice = await askSpellingChoice(problems);
+  if (choice === 'fix') {
+    problems.forEach(({ row, suggestion }) => {
+      row.querySelector('.item').value = suggestion;
+    });
+    recalculate();
+    unlockSaveOnChange();
+    saveDraftToStorage();
+  } else if (choice === 'keep') {
+    problems.forEach(({ typed }) => rememberKeptSpelling(typed));
+  } else {
+    return false;
+  }
+  problems.forEach(({ row }) => checkRowSpelling(row));
+  return true;
+}
+
 function createRow(item = { slNo: '', item: '', quantity: '#', amount: 0 }) {
   const row = document.createElement('tr');
   row.dataset.rowType = 'item';
   const selectedItemValue = String(item.item || '').trim();
   const quantityValue = item.quantity === undefined || item.quantity === null || item.quantity === '' ? '#' : item.quantity;
   const manualMode = isManualQuantity(quantityValue);
+  // A row from a saved bill keeps the price per piece it was billed at.
+  if (Number.isFinite(item.lockedUnitPrice) && selectedItemValue) {
+    row.dataset.lockedPrice = String(item.lockedUnitPrice);
+    row.dataset.lockedItem = selectedItemValue;
+  }
 
   row.innerHTML = `
     <td><input type="number" class="slNo" min="1" value="${escapeHtml(item.slNo)}" readonly tabindex="-1" title="Numbered automatically. Drag the ⇅ handle to move this row." /></td>
     <td>
-      <input type="text" class="item" placeholder="Type item name" value="${escapeHtml(selectedItemValue)}" autocomplete="off" required />
+      <input type="text" class="item" placeholder="Type item name" value="${escapeHtml(selectedItemValue)}" autocomplete="off" autocapitalize="sentences" spellcheck="true" required />
+      <div class="spell-hint" hidden></div>
     </td>
     <td><input type="text" class="quantity" value="${escapeHtml(quantityValue)}" placeholder="#" required /></td>
     <td><input type="number" class="amount" min="0" step="0.01" value="${escapeHtml(Number(item.amount || 0).toFixed(2))}" ${manualMode ? '' : 'readonly'} /></td>
@@ -1250,6 +1493,13 @@ function createRow(item = { slNo: '', item: '', quantity: '#', amount: 0 }) {
   });
   itemInput.addEventListener('keydown', onItemInputKeydown);
   itemInput.addEventListener('blur', queueHideItemSuggestionMenu);
+  itemInput.addEventListener('change', () => {
+    if (tidyItemNameInput(itemInput)) {
+      recalculate();
+      saveDraftToStorage();
+    }
+    checkRowSpelling(row);
+  });
   row.querySelector('.quantity').addEventListener('focus', (event) => {
     if (event.target.value.trim() === '#') {
       event.target.value = '';
@@ -1440,6 +1690,7 @@ function mergeItemUpdatesIntoStore(entries) {
   });
 
   if (changed) {
+    window.SagarikaSpell?.learnNames(storeItems);
     storeItems.sort((left, right) => left.localeCompare(right));
     renderItemSuggestions();
   }
@@ -1491,7 +1742,8 @@ function recalculate() {
     const selectedItem = row.querySelector('.item').value;
     const quantityRaw = row.querySelector('.quantity').value;
     const quantity = toNumericQuantity(quantityRaw);
-    const unitPrice = Number(productPrices[selectedItem] || 0);
+    const lockedPrice = getRowLockedPrice(row);
+    const unitPrice = lockedPrice ?? Number(productPrices[selectedItem] || 0);
     const amountInput = row.querySelector('.amount');
 
     let amount = Number(amountInput.value || 0);
@@ -1521,6 +1773,16 @@ function recalculate() {
   amountPayableInput.value = amountPayable.toFixed(2);
 }
 
+// Price per piece saved with an old bill, while the row still has that item name.
+// Old bills never change when the Item List price changes later.
+function getRowLockedPrice(row) {
+  if (row.dataset.lockedPrice === undefined || row.querySelector('.item').value.trim() !== row.dataset.lockedItem) {
+    return null;
+  }
+  const price = Number(row.dataset.lockedPrice);
+  return Number.isFinite(price) ? price : null;
+}
+
 function getItems() {
   return [...itemsBody.querySelectorAll('tr')].map((row) => {
     if (row.dataset.rowType === 'subject') {
@@ -1535,7 +1797,8 @@ function getItems() {
       slNo: Number(row.querySelector('.slNo').value),
       item: row.querySelector('.item').value.trim(),
       quantity: String(row.querySelector('.quantity').value || '').trim(),
-      amount: Number(row.querySelector('.amount').value)
+      amount: Number(row.querySelector('.amount').value),
+      ...(getRowLockedPrice(row) !== null ? { lockedUnitPrice: getRowLockedPrice(row) } : {})
     };
   });
 }
@@ -1591,6 +1854,7 @@ function setFormReadOnly(readOnly) {
   isFormReadOnly = readOnly;
   if (readOnly) {
     hideItemSuggestionMenu();
+    hideAllSpellingHints();
   }
 
   if (billNumberInput) {
@@ -1688,6 +1952,20 @@ function showBillSelector(bills) {
   syncMobileSelectUI(billSelect);
 }
 
+// Price per piece a saved row was billed at (rows with a typed # amount need none).
+function savedUnitPrice(entry) {
+  if (entry.isManualAmount || isManualQuantity(String(entry.quantity ?? ''))) {
+    return undefined;
+  }
+  const quantity = Number(entry.quantity);
+  const amount = Number(entry.amount || 0);
+  if (Number.isFinite(quantity) && quantity > 0 && Number.isFinite(amount)) {
+    return amount / quantity;
+  }
+  const unitPrice = Number(entry.unitPrice);
+  return Number.isFinite(unitPrice) ? unitPrice : undefined;
+}
+
 function populateBillForm(bill) {
   currentBillId = String(bill.billId || '');
   renderBillNumber();
@@ -1725,7 +2003,8 @@ function populateBillForm(bill) {
             slNo: Number(entry.slNo || index + 1),
             item: String(entry.item || ''),
             quantity: formatQuantityForSavedRow(entry.quantity, entry.isManualAmount),
-            amount: Number(entry.amount || 0)
+            amount: Number(entry.amount || 0),
+            lockedUnitPrice: savedUnitPrice(entry)
           })
         );
       }
@@ -2289,6 +2568,14 @@ async function saveCurrentBill(saveLabel = 'Saving...', mode = 'create', options
     return null;
   }
 
+  if (!validateBillAndGetPayload()) {
+    return null;
+  }
+  if (!(await confirmItemSpellings())) {
+    setStatusMessage('Save cancelled.');
+    return null;
+  }
+  // Read the bill again: names may have just been corrected.
   const payload = validateBillAndGetPayload();
   if (!payload) {
     return null;
@@ -2380,8 +2667,15 @@ async function saveWithLoadedBillChoice(saveLabelForNew = 'Saving...', saveLabel
   }
 
   if (!hasLoadedBillChanges()) {
-    setStatusMessage('No changes detected in this bill.', 'success');
-    return { billId: loadedBillId, skipped: true };
+    // Nothing edited yet: still offer to fix spelling mistakes before saving.
+    if (!(await confirmItemSpellings())) {
+      setStatusMessage('Save cancelled.');
+      return null;
+    }
+    if (!hasLoadedBillChanges()) {
+      setStatusMessage('No changes detected in this bill.', 'success');
+      return { billId: loadedBillId, skipped: true };
+    }
   }
 
   const choice = await askSaveChoiceForLoadedBill();
@@ -2426,6 +2720,7 @@ async function loadItemsFromExcel() {
     }, {});
 
     storeItems = Object.keys(productPrices);
+    window.SagarikaSpell?.learnNames(storeItems);
     renderItemSuggestions();
 
     if (storeItems.length === 0) {
@@ -2885,6 +3180,25 @@ if (billSelect) {
 
 editBillBtn.addEventListener('click', () => {
   setFormReadOnly(false);
+  // Show the spelling suggestions on this bill, so they can be fixed one by one.
+  let mistakes = 0;
+  itemsBody.querySelectorAll('tr').forEach((row) => {
+    if (row.dataset.rowType === 'subject') {
+      return;
+    }
+    checkRowSpelling(row);
+    if (row.classList.contains('has-spell-hint')) {
+      mistakes += 1;
+    }
+  });
+  if (mistakes > 0) {
+    setStatusMessage(
+      `Edit mode enabled. Spelling mistake: ${mistakes} item ${mistakes > 1 ? 'names need' : 'name needs'} fixing. ` +
+        'Tap the suggestion under each item, or press Save to fix them all at once.',
+      'error'
+    );
+    return;
+  }
   setStatusMessage('Edit mode enabled. You can now modify the bill.', 'success');
 });
 

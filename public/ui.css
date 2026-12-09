@@ -2840,6 +2840,98 @@
   }
 }
 
+/* Bill page: same hints under each item name, and the check before saving */
+@media screen {
+  body #itemsTable tr.has-spell-hint .item {
+    border-color: var(--ui-gold);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-gold) 18%, transparent);
+  }
+
+  body #itemsTable .spell-hint {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--ui-warning-soft);
+    color: var(--ui-ink);
+  }
+
+  body .spell-check-modal .choice-dialog {
+    border-top: 5px solid var(--ui-danger);
+  }
+
+  body .spell-check-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+
+  body .spell-check-head h3 {
+    margin: 0;
+    color: var(--ui-danger);
+  }
+
+  body .spell-check-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--ui-danger);
+    color: #fff;
+    font-size: 19px;
+    font-weight: 800;
+    line-height: 1;
+  }
+
+  body .spell-hint-mark {
+    color: var(--ui-danger);
+    font-weight: 700;
+  }
+
+  body .spell-hint-mark::before {
+    content: '!';
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: var(--ui-danger);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    vertical-align: -2px;
+  }
+
+  body #itemsTable tr.has-spell-hint .item {
+    border-color: var(--ui-danger);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-danger) 16%, transparent);
+  }
+
+  body .spell-check-modal .spell-check-list {
+    margin: 4px 0 16px;
+    padding: 0;
+    list-style: none;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+
+  body .spell-check-modal .spell-check-list li {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--ui-line);
+    font-size: 15px;
+    line-height: 1.4;
+  }
+
+  body .spell-check-modal .spell-check-wrong {
+    color: var(--ui-muted);
+    text-decoration: line-through;
+  }
+}
+
 /* Item List on phones: rows are cards, so the desktop column widths
    (e.g. the 1% Action column) must not squeeze the cells. */
 @media screen and (max-width: 768px) {

@@ -256,8 +256,76 @@
     'incense agarbathi kumkum sindoor haldi turmeric coil mosquito sanitizer garbage film cling silver foil ' +
     'shake shakes brownie donut muffin waffle pancake nachos popcorn lollipop gola stick lemonade iced ' +
     'shawarma roll rolls wrap wraps frankie bouncer zip ties velcro thermocol cutout cutouts board boards ' +
-    'stand stands holder holders basket baskets tub tubs jar jars bottle cap lid lids'
+    'stand stands holder holders basket baskets tub tubs jar jars bottle cap lid lids ' +
+    // Shamiyana, stage and hire items used by Sagarika
+    'tin grinder grinders tilting drum drums mesh net shade barricade barricades washroom washrooms ' +
+    'industrial cooler coolers trophy arabian basin basins ceiling stall stalls sintex hanchu buffet ' +
+    'labours pillar pillars four carpet carpets sofa sofas tent tents cover covers podium tipai teapoy ' +
+    'mantapa mandap moulding molding lighting lightings decoration decorations transportation generator'
   ).split(/\s+/);
+
+  /*
+   * Mistakes seen on Sagarika bills, fixed before anything else (even when the
+   * wrong spelling was saved into the Item List earlier). Keys are lower case.
+   */
+  const KNOWN_MISTAKES = {
+    teen: 'Tin', dram: 'Drum', drams: 'Drums', gainder: 'Grinder', grainder: 'Grinder', grindar: 'Grinder',
+    samiyana: 'Shamiyana', samiana: 'Shamiyana', shamiyan: 'Shamiyana', shaming: 'Shamiyana',
+    trass: 'Truss', pendal: 'Pandal', generrator: 'Generator', genarator: 'Generator', genrator: 'Generator',
+    deciration: 'Decoration', decorarion: 'Decoration', decoation: 'Decoration', decaration: 'Decoration',
+    decration: 'Decoration', celling: 'Ceiling', cieling: 'Ceiling', lebours: 'Labours', lebour: 'Labour',
+    samber: 'Sambar', tary: 'Tray', met: 'Mat', cocunt: 'Coconut', coconat: 'Coconut', basine: 'Basin',
+    buffe: 'Buffet', said: 'Side', lightning: 'Lighting', lightnings: 'Lightings', transportion: 'Transportation',
+    transpotation: 'Transportation', tranportation: 'Transportation', carpat: 'Carpet', barricate: 'Barricade',
+    pillers: 'Pillars', piller: 'Pillar', cheir: 'Chair', chiar: 'Chair', tabel: 'Table'
+  };
+
+  // Mistakes that are only wrong next to another word ("Green mess", "Flour pillars").
+  const PHRASE_MISTAKES = [
+    [/\bgreen\s+mess\b/gi, 'Green Mesh'],
+    [/\bmess\s+net\b/gi, 'Mesh Net'],
+    [/\bshed\s+net\b/gi, 'Shade Net'],
+    [/\bdose\s+hanchu\b/gi, 'Dosa Hanchu'],
+    [/\bflour\s+pillars\b/gi, 'Four Pillars']
+  ];
+
+  // "Teen" -> "Tin", "teen" -> "tin", "Green mess" -> "Green mesh".
+  function keepFirstCase(correct, typed) {
+    const lower = correct.toLowerCase();
+    return /^[A-Z]/.test(typed) ? lower[0].toUpperCase() + lower.slice(1) : lower;
+  }
+
+  // Fixes the known mistakes and a word typed twice ("Stage stage").
+  function fixKnownMistakes(name) {
+    let text = name;
+    PHRASE_MISTAKES.forEach(([pattern, correct]) => {
+      text = text.replace(pattern, (typed) => keepFirstCase(correct, typed));
+    });
+    text = text.replace(/[A-Za-z]+/g, (word) => {
+      const correct = KNOWN_MISTAKES[word.toLowerCase()];
+      return correct ? keepFirstCase(correct, word) : word;
+    });
+    return text.replace(/\b([A-Za-z]{2,})\s+\1\b/gi, '$1');
+  }
+
+  /*
+   * Tidies spacing and capitals without changing the words:
+   * "arabian tent  small" -> "Arabian tent small", "St .Table" -> "St. Table",
+   * "Sintex+stand" -> "Sintex + stand", "Mini vip chair" -> "Mini VIP chair".
+   */
+  const UPPER_WORDS = new Set(['vip', 'led', 'lpg', 'cfl', 'dmx', 'dj', 'tv', 'ac']);
+  function tidy(rawName) {
+    let text = String(rawName || '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    text = text
+      .replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')')
+      .replace(/\s*\+\s*/g, ' + ')
+      .replace(/\b([A-Za-z]{1,3})\s*\.\s*(?=[A-Za-z]{2})/g, '$1. ')
+      .replace(/\b[A-Za-z]+\b/g, (word) => (UPPER_WORDS.has(word.toLowerCase()) ? word.toUpperCase() : word))
+      .replace(/^[a-z]/, (c) => c.toUpperCase());
+    return text.replace(/\s+/g, ' ').trim();
+  }
 
   const ALL_NAMES = [...ITEM_NAMES, ...SOUPS, ...EVENT_ITEMS];
 
@@ -390,6 +458,43 @@
   function check(rawName) {
     const name = String(rawName || '').replace(/\s+/g, ' ').trim();
     if (!name) return '';
+    const fixed = fixKnownMistakes(name);
+    // Already in this branch's Item List and free of known mistakes: leave it.
+    if (fixed === name && LEARNED.has(name.toLowerCase())) return '';
+    const suggestion = checkWords(fixed) || fixed;
+    if (suggestion.toLowerCase() === name.toLowerCase()) return '';
+    return matchCase(suggestion, name);
+  }
+
+  /*
+   * Teaches the checker the names in this branch's Item List, so its own
+   * words (Kattige ole, Muchala, Sattuga) are never "corrected". Names that
+   * still hold a known mistake are skipped.
+   */
+  const LEARNED = new Set();
+  function learnNames(names) {
+    (Array.isArray(names) ? names : []).forEach((raw) => {
+      const name = tidy(raw);
+      if (!name || fixKnownMistakes(name).toLowerCase() !== name.toLowerCase()) return;
+      LEARNED.add(String(raw || '').replace(/\s+/g, ' ').trim().toLowerCase());
+      LEARNED.add(name.toLowerCase());
+      words(name).forEach((w) => {
+        const key = w.toLowerCase();
+        if (/^[a-z]+$/.test(key) && !WORD_FORMS.has(key)) {
+          WORD_FORMS.set(key, w);
+          if (key.length >= 4) WORD_LIST.push(key);
+        }
+      });
+      const key = squash(name);
+      if (key && !NAME_BY_SQUASH.has(key)) {
+        NAME_BY_SQUASH.set(key, name);
+        SQUASHED_NAMES.push(key);
+      }
+    });
+  }
+
+  function checkWords(name) {
+    if (!name) return '';
     const sameIgnoringCase = (a) => a.toLowerCase() === name.toLowerCase();
     let suggestion = '';
 
@@ -422,7 +527,7 @@
     }
 
     if (!suggestion || sameIgnoringCase(suggestion)) return '';
-    return matchCase(suggestion, name);
+    return suggestion;
   }
 
   /*
@@ -650,5 +755,5 @@
     return found;
   }
 
-  window.SagarikaSpell = { check, meaning, names: ALL_NAMES };
+  window.SagarikaSpell = { check, tidy, learnNames, meaning, names: ALL_NAMES };
 })();

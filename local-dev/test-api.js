@@ -99,6 +99,19 @@ const server = app.listen(0, async () => {
       check('items: save keeps an item a bill added meanwhile', s8 === 200 && names.has('Added By Bill'));
       check('items: removed item is gone, new item added', !names.has('Test Chair') && names.has('New Tent'));
       check('items: price change applied', after.find((entry) => entry.item === 'Sugar (1kg)')?.price === 60);
+
+      // Old bills keep the price they were billed at when the Item List price changes.
+      const sugarRow = (qty, extra = {}) => [{ rowType: 'item', slNo: 1, item: 'Sugar (1kg)', quantity: qty, amount: 0, isManualAmount: false, ...extra }];
+      const [, oldBill] = await call('POST', '/api/bills', { ...bill, billMode: 'with-gst', gst: 18, items: sugarRow(3) }, token);
+      const findBill = async (id) => (await call('GET', '/api/bills?billMode=with-gst', null, token))[1].find((b) => b.billId === id);
+      check('old price: bill saved at ₹60 × 3 = ₹180', (await findBill(oldBill.billId))?.total === 180);
+      const [, listNow] = await call('GET', '/api/items', null, token);
+      await call('POST', '/api/items', { items: listNow.map((e) => (e.item === 'Sugar (1kg)' ? { ...e, price: 75 } : e)), baseItems: listNow }, token);
+      check('old price: bill still ₹180 after list price became ₹75', (await findBill(oldBill.billId))?.total === 180);
+      await call('PUT', `/api/bills/${encodeURIComponent(oldBill.billId)}`, { ...bill, billMode: 'with-gst', gst: 18, items: sugarRow(4, { lockedUnitPrice: 60 }) }, token);
+      check('old price: editing the old bill keeps ₹60 a piece (4 × 60 = ₹240)', (await findBill(oldBill.billId))?.total === 240);
+      const [, newBill] = await call('POST', '/api/bills', { ...bill, billMode: 'with-gst', gst: 18, items: sugarRow(4) }, token);
+      check('old price: a new bill uses the latest ₹75 (4 × 75 = ₹300)', (await findBill(newBill.billId))?.total === 300);
     }
 
     console.log('\nsign-up limit');

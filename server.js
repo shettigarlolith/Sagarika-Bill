@@ -590,6 +590,13 @@ function buildNormalizedBillPayload(body, itemList) {
     const listedUnitPrice = Number(priceMap[itemName] || 0);
     const requestedAmount = Number(item.amount || 0);
     let unitPrice = listedUnitPrice;
+    // A row from an old bill keeps the price it was billed at, even if the
+    // Item List price has changed since.
+    const lockedUnitPrice = Number(item.lockedUnitPrice);
+    if (!isManualAmount && item.lockedUnitPrice !== undefined && item.lockedUnitPrice !== null && item.lockedUnitPrice !== '' &&
+      Number.isFinite(lockedUnitPrice) && lockedUnitPrice >= 0) {
+      unitPrice = lockedUnitPrice;
+    }
     let amount = isManualAmount ? requestedAmount : Number(quantity || 0) * unitPrice;
 
     if (isManualAmount && Number.isFinite(requestedAmount) && requestedAmount > 0) {
