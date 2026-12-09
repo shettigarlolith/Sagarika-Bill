@@ -2314,9 +2314,15 @@ function renderPrintTemplate() {
   const showDiscountLine = !isNoGstBill || discountAmount > 0;
   const discountLine = ptDiscount?.closest('.total-line');
   if (discountLine) discountLine.style.display = showDiscountLine ? '' : 'none';
+  // Without a discount the Grand Total equals the Total Net Amount, so a No GST bill
+  // shows only TOTAL NET AMOUNT, in the Grand Total's colour.
+  const netOnly = isNoGstBill && !showDiscountLine;
+  const grandLine = ptGrandTotal?.closest('.total-line');
+  if (grandLine) grandLine.style.display = netOnly ? 'none' : '';
+  ptNetTotal?.closest('.total-line')?.classList.toggle('grand-line', netOnly);
   const printTotalsBox = document.querySelector('#printTemplate .bottom-right');
   if (printTotalsBox) {
-    printTotalsBox.style.gridTemplateRows = isNoGstBill ? `repeat(${showDiscountLine ? 3 : 2}, auto)` : '';
+    printTotalsBox.style.gridTemplateRows = isNoGstBill ? `repeat(${netOnly ? 1 : 3}, auto)` : '';
   }
   const printBankBox = document.querySelector('#printTemplate .bottom-left');
   if (printBankBox) printBankBox.style.minHeight = isNoGstBill ? '0' : '';

@@ -949,6 +949,11 @@ input[readonly] {
   color: #111;
 }
 
+/* No GST bill without a discount: TOTAL NET AMOUNT is the final amount. */
+.grand-line .invoice-total-net-label {
+  color: #0b57d0;
+}
+
 .invoice-words-row {
   border-left: 1px solid #111;
   border-right: 1px solid #111;
