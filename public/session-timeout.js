@@ -279,6 +279,22 @@
     recordActivity();
   }
 
+  // Pull-to-refresh must not reload the page while a popup is open (e.g. the
+  // View Bills list) or while a list inside the page can still scroll up.
+  function isInsidePopupOrScrolledList(target) {
+    // Any open popup: a reload would close it and lose what is on screen.
+    if (document.querySelector('.choice-modal.is-open, .is-open[aria-hidden="false"]')) {
+      return true;
+    }
+    // A list or box that is scrolled down: the finger is scrolling it back up.
+    for (let el = target; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function onTouchStart(event) {
     if (!event.touches || event.touches.length !== 1) {
       canPullRefresh = false;
@@ -287,7 +303,7 @@
     }
 
     const scrollTop = Number((document.scrollingElement || document.documentElement || document.body).scrollTop || 0);
-    canPullRefresh = scrollTop <= 0;
+    canPullRefresh = scrollTop <= 0 && !isInsidePopupOrScrolledList(event.target);
     pullRefreshArmed = false;
     pullStartY = event.touches[0].clientY;
   }
