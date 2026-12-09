@@ -3640,6 +3640,8 @@ async function openBillFromUrl() {
 if (viewBillsBtn) {
   viewBillsBtn.addEventListener('click', openViewBills);
 }
+// Also on the first Bill Desk screen (No GST / With GST choice).
+document.getElementById('viewBillsHomeBtn')?.addEventListener('click', openViewBills);
 
 setBillingDeskModeSelectionVisible(IS_BILL_MODE_SELECTOR_PAGE);
 if (!IS_BILL_MODE_SELECTOR_PAGE) {

@@ -3165,3 +3165,43 @@
     display: none;
   }
 }
+
+/* Bill Desk first screen: View Bills under the No GST / With GST choices */
+@media screen {
+  body .billing-mode-row {
+    flex-wrap: wrap;
+  }
+
+  body .billing-mode-row .billing-mode-btn {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  body .billing-mode-row .billing-mode-view-btn {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 56px;
+    border-radius: var(--ui-radius-lg);
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  body .billing-mode-row .billing-mode-view-btn::before {
+    content: '';
+    width: 20px;
+    height: 20px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230d4f7c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+}
+
+/* Phones: No GST and With GST stay one under the other, as before */
+@media screen and (max-width: 768px) {
+  body .billing-mode-row .billing-mode-btn {
+    flex: 1 1 100%;
+  }
+}
