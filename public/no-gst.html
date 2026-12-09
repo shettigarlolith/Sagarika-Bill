@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Montserrat:wght@700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles-v2.css?v=20261209-spell" />
+    <link rel="stylesheet" href="styles-v2.css?v=20261209-nogstprint" />
     <style>
       .billing-desk-container {
         width: min(1120px, 100%);
@@ -486,7 +486,8 @@
               GST (%)
               <input type="number" id="gst" min="0" step="0.01" value="18" />
             </label>
-            <label>
+            <!-- No GST bills have no discount; shown only for an old bill that had one. -->
+            <label id="discountField" hidden>
               Discount (₹)
               <input type="number" id="discount" min="0" step="0.01" value="0" />
             </label>
@@ -523,10 +524,10 @@
           Subhash Nagara, Soraba Road, Chandramavina Koppalu, Railway Cross, Sagara -577401, Shimoga Dist.
         </div>
 
-        <div class="invoice-meta-line">
+        <div class="invoice-meta-line invoice-meta-dates">
           <div><strong>No :</strong> <span id="ptBillNo"></span></div>
-          <div><strong>E-Way :</strong> <span id="ptEWay"></span></div>
-          <div><strong>Date :</strong> <span id="ptDate"></span></div>
+          <div><strong>Bill Date :</strong> <span id="ptDate"></span></div>
+          <div><strong>Event Date :</strong> <span id="ptEventDate"></span></div>
         </div>
 
         <div class="invoice-party-block">
@@ -554,13 +555,12 @@
           </div>
         </div>
 
-        <table class="print-items-table">
+        <table class="print-items-table print-no-rate">
           <thead>
             <tr>
               <th>Sl .No</th>
               <th>Description</th>
               <th>Qty</th>
-              <th>Rate (₹)</th>
               <th>Amount (₹)</th>
             </tr>
           </thead>
@@ -674,7 +674,7 @@
     </div>
 
     <script src="item-dictionary.js?v=20261209-spell"></script>
-    <script src="script-v2.js?v=20261209-spell"></script>
+    <script src="script-v2.js?v=20261209-nogstprint"></script>
       <script src="app-shell.js?v=20261114"></script>
   </body>
 </html>

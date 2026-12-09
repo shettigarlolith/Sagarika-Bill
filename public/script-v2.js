@@ -61,6 +61,8 @@ const statusPopupOkBtn = document.getElementById('statusPopupOkBtn');
 const ptBillNo = document.getElementById('ptBillNo');
 const ptEWay = document.getElementById('ptEWay');
 const ptDate = document.getElementById('ptDate');
+const ptEventDate = document.getElementById('ptEventDate');
+const discountField = document.getElementById('discountField');
 const ptCustomer = document.getElementById('ptCustomer');
 const ptCustomerDetail = document.getElementById('ptCustomerDetail');
 const ptPhone = document.getElementById('ptPhone');
@@ -1771,6 +1773,10 @@ function recalculate() {
 
   totalInput.value = total.toFixed(2);
   amountPayableInput.value = amountPayable.toFixed(2);
+  if (discountField) {
+    // No GST page: the discount box only appears for an old bill that has a discount.
+    discountField.hidden = !(discountAmount > 0);
+  }
 }
 
 // Price per piece saved with an old bill, while the row still has that item name.
@@ -2219,8 +2225,14 @@ function renderPrintTemplate() {
   const billNoRaw = String(currentBillId || '').trim();
   const legacyBillNoMatch = billNoRaw.match(/^SAG(\d{4})\d{4}$/);
   ptBillNo.textContent = legacyBillNoMatch ? legacyBillNoMatch[1] : billNoRaw || '0001';
-  ptEWay.textContent = eWayInput.value.trim() || '........................................................';
+  if (ptEWay) {
+    ptEWay.textContent = eWayInput.value.trim() || '........................................................';
+  }
   ptDate.textContent = formatDateForPrint(billDateInput.value);
+  // No GST print: "Bill Date" and "Event Date" in place of E-Way.
+  if (ptEventDate) {
+    ptEventDate.textContent = eventDayInput?.value ? formatDateForPrint(eventDayInput.value) : '............';
+  }
   ptCustomer.textContent = customerNameInput.value || 'Walk-in Customer';
   if (ptCustomerDetail) {
     ptCustomerDetail.textContent = String(customerDetailInput?.value || '').trim() || '-';
@@ -2298,8 +2310,14 @@ function renderPrintTemplate() {
   });
   // With the GST lines gone the totals box has 3 lines, not 5: drop the empty rows,
   // and let the (empty) bank-details side shrink to the height of the totals.
+  // No GST bills have no discount line (only an old bill that had a discount still shows it).
+  const showDiscountLine = !isNoGstBill || discountAmount > 0;
+  const discountLine = ptDiscount?.closest('.total-line');
+  if (discountLine) discountLine.style.display = showDiscountLine ? '' : 'none';
   const printTotalsBox = document.querySelector('#printTemplate .bottom-right');
-  if (printTotalsBox) printTotalsBox.style.gridTemplateRows = isNoGstBill ? 'repeat(3, auto)' : '';
+  if (printTotalsBox) {
+    printTotalsBox.style.gridTemplateRows = isNoGstBill ? `repeat(${showDiscountLine ? 3 : 2}, auto)` : '';
+  }
   const printBankBox = document.querySelector('#printTemplate .bottom-left');
   if (printBankBox) printBankBox.style.minHeight = isNoGstBill ? '0' : '';
   ptAddress.textContent = addressInput.value || '-';
@@ -2317,7 +2335,7 @@ function renderPrintTemplate() {
       tr.appendChild(slNoCell);
 
       const subjectCell = document.createElement('td');
-      subjectCell.colSpan = 4;
+      subjectCell.colSpan = isNoGstBill ? 3 : 4;
       subjectCell.className = 'print-subject-box';
       subjectCell.textContent = row.subject || '';
       tr.appendChild(subjectCell);
@@ -2329,7 +2347,8 @@ function renderPrintTemplate() {
       row ? row.slNo : '',
       row ? row.item : '',
       row ? row.quantityLabel : '',
-      row && row.unitPrice !== null ? formatMoney(row.unitPrice) : '',
+      // No GST print has no Rate column.
+      ...(isNoGstBill ? [] : [row && row.unitPrice !== null ? formatMoney(row.unitPrice) : '']),
       row ? formatMoney(row.amount) : ''
     ];
     values.forEach((value) => {

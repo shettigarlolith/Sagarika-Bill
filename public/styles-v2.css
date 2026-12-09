@@ -829,6 +829,24 @@ input[readonly] {
   text-align: right;
 }
 
+/* No GST print: no Rate column, so the description gets its width. */
+.print-items-table.print-no-rate th:nth-child(2),
+.print-items-table.print-no-rate td:nth-child(2) {
+  width: 62%;
+}
+
+.print-items-table.print-no-rate th:nth-child(4),
+.print-items-table.print-no-rate td:nth-child(4) {
+  width: 17%;
+  text-align: right;
+}
+
+/* No GST print: No | Bill Date | Event Date */
+.invoice-meta-line.invoice-meta-dates {
+  grid-template-columns: auto 1fr auto;
+  gap: 6mm;
+}
+
 .print-items-table thead th {
   font-weight: 700;
   color: #5aa9e6;
